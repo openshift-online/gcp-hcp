@@ -9,7 +9,8 @@ the mandatory post-success rollback to the legacy baseline. This is not
 operating guidance, a release or support decision, an
 authorization to repeat the work, or evidence for any other target. The reusable
 protocol and downgrade limits stay in `gcp-hcp-infra`
-[`docs/ARGOCD_OPERATOR_CONFIGURATION.md`](https://github.com/openshift-online/gcp-hcp-infra/blob/main/docs/ARGOCD_OPERATOR_CONFIGURATION.md);
+[`docs/ARGOCD_OPERATOR_CONFIGURATION.md`](https://github.com/openshift-online/gcp-hcp-infra/blob/main/docs/ARGOCD_OPERATOR_CONFIGURATION.md)
+(internal repository);
 [GCP-1288](https://redhat.atlassian.net/browse/GCP-1288) retains the chronology,
 and the sanitized machine-readable evidence sets are team-retained outside this
 repository (manifest digests below).
@@ -358,33 +359,36 @@ Not proven, and not to be inferred:
 
 ## Cleanup status and retained credentials
 
-The authorized teardown ran on 2026-11-20–21 in the recorded order. The 14
-exact recorded IAM bindings were removed before the fixture teardown; the three
-fixture projects and their folder were then issued `DELETE_REQUESTED`, which is
-a scheduled, recoverable deletion and not a purge; and exactly nine shared DNS
-records were removed. The fixture Terraform state prefix was cleared afterwards:
-178 live and non-current object generations were deleted by explicit name, every
-call returned success, and a fresh listing showed none remaining. Those copies
-sit in the provider's seven-day soft-delete window and stay recoverable until
-2026-11-28; no retention or soft-delete setting was changed, and no
-secure-erasure claim is made. Locally, the generated plan, state, credential,
-kubeconfig and cache files were removed (84 files, plus the Terraform working
-directory and lock file, with a captured exit code of 0), while diagnostic logs,
-derived summaries and per-phase receipts were kept to preserve context.
+As recorded at teardown on 2026-11-20–21 (a dated snapshot; no subsequent
+re-check was performed), the authorized cleanup ran in the recorded order. The
+14 exact recorded IAM bindings were removed before the fixture teardown; the
+three fixture projects and their folder were then issued `DELETE_REQUESTED`,
+which is a scheduled, recoverable deletion and not a purge; and exactly nine
+shared DNS records were removed. The fixture Terraform state prefix was cleared
+afterwards: 178 live and non-current object generations were deleted by explicit
+name, every call returned success, and a fresh listing showed none remaining.
+As reported at teardown, those deleted copies entered the provider's seven-day
+soft-delete window (provider-reported hard-delete time 2026-11-28 UTC); no
+retention or soft-delete setting was changed, and no later purge or
+permanent-erasure verification is claimed. Locally, the generated plan, state,
+credential, kubeconfig and cache files were removed (84 files, plus the
+Terraform working directory and lock file, with a captured exit code of 0), while
+diagnostic logs, derived summaries and per-phase receipts were kept to preserve
+context.
 
-Two absences are **not** independently proven: the Endpoints service answers
-with an API-disabled 403 on the surviving quota project rather than a not-found,
-and the GKE clusters can no longer be described once their projects are
-deleting. The delete requests were acknowledged; an acknowledged request is not
-a verified-absence receipt.
+Two absences were **not** independently proven at teardown: the Endpoints
+service answered with an API-disabled 403 on the surviving quota project rather
+than a not-found, and the GKE clusters could no longer be described once their
+projects entered deletion. The delete requests were acknowledged; an
+acknowledged request is not a verified-absence receipt.
 
-By explicit owner direction, the fixture's registered read-only deploy key and
-its original local keypair are **retained** unchanged for possible follow-up and
-were not revoked, deleted, re-registered, widened or re-probed. This is a
-recorded exception to the standing advice that temporary credentials should be
-removed after disposable work; it does not weaken that default for other runs.
-No fixture permission, service API or resource was re-enabled or recreated for
-the follow-up.
+By explicit owner direction at cleanup, the fixture's registered read-only
+deploy key and its original local keypair were **retained** unchanged for
+possible follow-up and were not revoked, deleted, re-registered, widened or
+re-probed. This is a recorded exception to the standing advice that temporary
+credentials should be removed after disposable work; it does not weaken that
+default for other runs. No fixture permission, service API or resource was
+re-enabled or recreated for the follow-up.
 
 Sanitized cleanup manifests (SHA-256 over each file list); detailed ledgers
 remain team-retained outside this repository:
