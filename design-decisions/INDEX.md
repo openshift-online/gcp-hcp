@@ -30,6 +30,7 @@ Decision records organized by topic. Use [TEMPLATE.md](TEMPLATE.md) when adding 
 | [customer-dns-zone-management](networking/customer-dns-zone-management.md) | Customer DNS zones created by control-plane-operator with WIF authentication |
 | [endpoint-discovery](networking/endpoint-discovery.md) | Per-environment static discovery manifest (CDN/GCS) for regional endpoints and the stable global authorization URL |
 | [ci-externaldns-configuration](networking/ci-externaldns-configuration.md) | Dedicated public Cloud DNS zone with WIF for CI E2E ExternalDNS |
+| [worker-side-console-hostname](networking/worker-side-console-hostname.md) | Migration-stable `console.<cluster-domain>` for the worker-side console, stable across the GCP-1352 control-plane migration |
 | [oidc-cdn-public-serving](networking/oidc-cdn-public-serving.md) | Cloud CDN for public OIDC document serving |
 | [datastore-transport](networking/datastore-transport.md) | Firestore as transport layer for regional-management cluster communication |
 | [rc-mc-transport-layer](networking/rc-mc-transport-layer.md) | ~~Maestro for RC-MC communication~~ *(superseded by datastore-transport)* |
