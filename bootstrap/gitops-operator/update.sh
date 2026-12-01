@@ -170,6 +170,19 @@ mgr = next(c for c in dep["spec"]["template"]["spec"]["containers"] if c["name"]
 
 cluster_rules = []
 for r in csv["spec"]["install"]["spec"]["clusterPermissions"][0]["rules"]:
+    # Operator-managed Promoter stays disabled (spec.promoter.enabled=false).
+    # Narrow controllerconfigurations from wildcard CRUD (+ finalizers/status) to
+    # read-only get/list/watch required by the cached Get/List informer in
+    # argocd-operator@a213c171036a (ReconcilePromoterControllerConfiguration and
+    # deleteClusterResources) so the manager cannot mutate/delete standalone
+    # Promoter ControllerConfiguration objects.
+    if r.get("apiGroups") == ["promoter.argoproj.io"] and "controllerconfigurations" in r.get("resources", []):
+        cluster_rules.append({
+            "apiGroups": ["promoter.argoproj.io"],
+            "resources": ["controllerconfigurations"],
+            "verbs": ["get", "list", "watch"],
+        })
+        continue
     verbs = [v for v in r.get("verbs", []) if v not in ("bind", "escalate")]
     if verbs:
         nr = dict(r)

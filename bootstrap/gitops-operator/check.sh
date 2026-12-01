@@ -235,6 +235,39 @@ for ov in ("mc-region", "global", "global-fresh"):
         }]
         if bind_rules != expected_bind:
             fail(f"{ov}: manager ClusterRole bind rules mismatch: {bind_rules}")
+        promoter_write_verbs = {"create", "update", "patch", "delete", "deletecollection", "*"}
+        cc_rules = []
+        for r in mgr_cr.get("rules", []):
+            if "promoter.argoproj.io" in (r.get("apiGroups") or []):
+                bad_v = set(r.get("verbs") or []) & promoter_write_verbs
+                if bad_v:
+                    fail(f"{ov}: manager ClusterRole must not grant write verbs {sorted(bad_v)} on promoter.argoproj.io")
+                if any(res.startswith("controllerconfigurations") for res in (r.get("resources") or [])):
+                    cc_rules.append(r)
+        expected_cc = [{
+            "apiGroups": ["promoter.argoproj.io"],
+            "resources": ["controllerconfigurations"],
+            "verbs": ["get", "list", "watch"],
+        }]
+        if cc_rules != expected_cc:
+            fail(f"{ov}: manager ClusterRole controllerconfigurations rule mismatch: {cc_rules}")
+
+    # Namespaced bind Role in argocd must be restricted by exact component resourceNames.
+    ns_bind = next((d for d in docs if d.get("kind") == "Role" and d["metadata"].get("namespace") == "argocd" and d["metadata"]["name"] == "openshift-gitops-operator-namespaced-bind"), None)
+    expected_ns_bind_rules = [{
+        "apiGroups": ["rbac.authorization.k8s.io"],
+        "resources": ["roles"],
+        "verbs": ["bind"],
+        "resourceNames": [
+            "gitops-argocd-dex-server",
+            "gitops-argocd-notifications-controller",
+            "gitops-argocd-redis",
+            "gitops-argocd-redis-ha",
+            "gitops-applicationset-controller",
+        ],
+    }]
+    if not ns_bind or ns_bind.get("rules") != expected_ns_bind_rules:
+        fail(f"{ov}: openshift-gitops-operator-namespaced-bind Role rules mismatch: {ns_bind.get('rules') if ns_bind else None}")
 
     # CRDs: argocds v1beta1-only, all CRDs deletion:detach, Promoter CRD per-overlay semantics.
     crds = {d["metadata"]["name"]: d for d in docs if d.get("kind") == "CustomResourceDefinition"}

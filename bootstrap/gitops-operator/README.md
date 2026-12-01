@@ -68,14 +68,20 @@ must supply:
   `promoter.argoproj.io` objects and `base/gitops-instance.yaml` sets
   `spec.promoter.enabled: false` and `spec.sourceHydrator.enabled: false`,
   preserving the existing standalone upstream Promoter deployment and schema.
+  `base/operator.yaml` narrows the manager ClusterRole on
+  `promoter.argoproj.io/controllerconfigurations` to read-only `get/list/watch`
+  (removing wildcard write/delete/subresource verbs) so the operator cannot
+  modify or delete standalone `ControllerConfiguration` objects.
   `overlays/global-fresh/` protects existing schemas via `mutation: ignore` +
   `deletion: detach` and declares no `depends-on` edges targeting it.
 - **Privileged Identity Disposition (`GCP-1429`):** Scoped operator RBAC removes
   unqualified `bind`/`escalate` in favor of a `resourceNames`-bounded `bind` on
-  `gitops-hcp-controller-local` and `gitops-argocd-server`. Because the manager
-  runs with `WATCH_NAMESPACE=""`, cluster-wide Secret access remains — direct
-  reduction is not full isolation. Privileged identities remain governed by
-  `GCP-1429` and checked against `docs/privileged-controller-allowlist.yaml`.
+  `gitops-hcp-controller-local` and `gitops-argocd-server` (ClusterRoles) and
+  the five operator-managed component Roles in `argocd` for instance `gitops`.
+  Because the manager runs with `WATCH_NAMESPACE=""`, cluster-wide Secret access
+  remains — direct reduction is not full isolation. Privileged identities remain
+  governed by `GCP-1429` and checked against
+  `docs/privileged-controller-allowlist.yaml`.
 - **Durable Records (Unchanged):**
   - Rehearsal record: [`docs/gitops-migration/gcp-1288/GCP-1288_LIFECYCLE_REHEARSAL.md`](../../docs/gitops-migration/gcp-1288/GCP-1288_LIFECYCLE_REHEARSAL.md)
   - Release validation & RBAC review: [`docs/gitops-migration/gcp-1286/`](../../docs/gitops-migration/gcp-1286/)

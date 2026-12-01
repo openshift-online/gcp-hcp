@@ -50,8 +50,11 @@ subjects:
     name: gitops-argocd-server
     namespace: argocd
 ---
-# Namespaced bind in argocd so the operator can bind dex/redis/commit-server
-# Roles it creates inside the instance namespace without cluster-wide bind.
+# Namespaced bind in argocd restricted by resourceNames to the exact five
+# component Roles that argocd-operator@a213c171036a reconciles and binds for
+# instance "gitops" (policyrule.go, applicationset.go, notifications.go) while
+# controller/server use custom ClusterRoles and commit-server/image-updater/
+# agent/promoter stay disabled. Re-diff on every operator upgrade.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -63,6 +66,12 @@ rules:
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["roles"]
     verbs: ["bind"]
+    resourceNames:
+      - gitops-argocd-dex-server
+      - gitops-argocd-notifications-controller
+      - gitops-argocd-redis
+      - gitops-argocd-redis-ha
+      - gitops-applicationset-controller
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
