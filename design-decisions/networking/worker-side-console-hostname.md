@@ -398,10 +398,12 @@ Supported mechanisms, strongest first:
    an earlier ship.
 2. **Downloads route**: apply the same componentRoutes treatment to
    `downloads-<cluster>` for consistency (ROSA HCP customizes both).
-3. **Cert secret sync**: decide the exact sync owner (HO secret sync vs. HCCO
-   vs. gecko writing the guest secret directly) for `*.<cluster-domain>` →
-   guest `openshift-config`, and its condition reporting (mirror
-   `IngressDefaultCertificateSynced`).
+3. **Cert secret sync**: decide the exact sync owner (HCCO vs. CPO, TBD) for
+   `*.<cluster-domain>` → guest `openshift-config`, and its condition
+   reporting (mirror `IngressDefaultCertificateSynced`). Gecko has no
+   guest-cluster write access, by design, so it is not a candidate for this
+   sync; its role stays on the management-cluster side (componentRoutes,
+   DNSEndpoint, Certificate).
 
 ## References
 
