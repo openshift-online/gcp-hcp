@@ -172,6 +172,31 @@ def check_privileged_bindings(label, docs):
 
 check_privileged_bindings("bootstrap-active", active_docs)
 
+# Helpers for focused effective-permission checks (GCP-1433).
+def rule_matches(rule, group, resource):
+    groups = set(rule.get("apiGroups") or [])
+    resources = set(rule.get("resources") or [])
+    return ("*" in groups or group in groups) and ("*" in resources or resource in resources)
+
+def rule_verbs(rule):
+    return set(rule.get("verbs") or [])
+
+def binding_has_subject(binding, namespace, name):
+    return any(
+        s.get("kind") == "ServiceAccount"
+        and s.get("namespace") == namespace
+        and s.get("name") == name
+        for s in binding.get("subjects") or []
+    )
+
+def resolve_role(docs, binding):
+    ref = binding.get("roleRef") or {}
+    if ref.get("kind") == "ClusterRole":
+        role = next((d for d in docs if d.get("kind") == "ClusterRole" and d["metadata"]["name"] == ref.get("name")), None)
+    else:
+        role = next((d for d in docs if d.get("kind") == "Role" and d["metadata"].get("namespace") == binding["metadata"].get("namespace") and d["metadata"]["name"] == ref.get("name")), None)
+    return role
+
 # B. Check all 3 public overlays.
 digest_re = re.compile(r"^[a-z0-9.-]+(?::[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$")
 EXTERNAL_ACTIVATION_DEP = "external-secrets.io/namespaces/gitops-operator/SecretStore/gitops-registry-bootstrap-gcpsm"
@@ -305,6 +330,66 @@ for ov in ("mc-region", "global", "global-fresh"):
             bad_v = set(r.get("verbs") or []) & {"create", "delete", "deletecollection", "*"}
             if bad_v:
                 fail(f"{ov}: manager ClusterRole must not grant {sorted(bad_v)} on namespaces")
+
+        # GCP-1433: the pinned manager has no TokenRequest path, so no rule may
+        # mint service account tokens; pods/eviction create from the same CSV
+        # rule must remain.
+        for r in mgr_cr.get("rules", []):
+            if rule_matches(r, "", "serviceaccounts/token") and (rule_verbs(r) & {"create", "*"}):
+                fail(f"{ov}: manager ClusterRole must not grant token creation on serviceaccounts/token")
+        if not any(rule_matches(r, "", "pods/eviction") and "create" in rule_verbs(r) for r in mgr_cr.get("rules", [])):
+            fail(f"{ov}: manager ClusterRole must retain create on pods/eviction")
+
+        # GCP-1433: cleanup lists by selector and deletes each owned object; it
+        # never uses collection delete. RBAC cannot label-scope list.
+        for r in mgr_cr.get("rules", []):
+            res = set(r.get("resources") or [])
+            if r.get("apiGroups") == ["rbac.authorization.k8s.io"] \
+                    and ("clusterrolebindings" in res or "*" in res) \
+                    and "deletecollection" in rule_verbs(r):
+                fail(f"{ov}: manager ClusterRole must not grant deletecollection on RBAC collections")
+        if not any(
+            r.get("apiGroups") == ["rbac.authorization.k8s.io"]
+            and "clusterrolebindings" in (r.get("resources") or [])
+            and {"list", "delete"} <= rule_verbs(r)
+            for r in mgr_cr.get("rules", [])
+        ):
+            fail(f"{ov}: manager ClusterRole must retain list/delete on clusterrolebindings for owned cleanup")
+
+    # GCP-1433: argocd-server Secret/ConfigMap create/list/watch/update must be
+    # namespaced to argocd; only cluster-wide get/patch/delete may remain.
+    server_cr = next((d for d in docs if d.get("kind") == "ClusterRole" and d["metadata"]["name"] == "gitops-argocd-server"), None)
+    if not server_cr:
+        fail(f"{ov}: missing gitops-argocd-server ClusterRole")
+    else:
+        for r in server_cr.get("rules") or []:
+            if rule_matches(r, "", "secrets") or rule_matches(r, "", "configmaps"):
+                bad_v = rule_verbs(r) & {"create", "list", "watch", "update", "*"}
+                if bad_v:
+                    fail(f"{ov}: server ClusterRole must not grant {sorted(bad_v)} on Secrets/ConfigMaps")
+    server_sa = ("argocd", "gitops-argocd-server")
+    effective = []
+    for b in docs:
+        if b.get("kind") not in ("ClusterRoleBinding", "RoleBinding") or not binding_has_subject(b, *server_sa):
+            continue
+        role = resolve_role(docs, b)
+        if role is None:
+            fail(f"{ov}: {obj_id(b)} references missing {b['roleRef'].get('kind')}/{b['roleRef'].get('name')}")
+            continue
+        cluster_scope = b["kind"] == "ClusterRoleBinding" and role["kind"] == "ClusterRole"
+        scope = "cluster" if cluster_scope else b["metadata"].get("namespace")
+        for r in role.get("rules") or []:
+            if rule_matches(r, "", "secrets") or rule_matches(r, "", "configmaps"):
+                for v in rule_verbs(r) & {"create", "list", "watch", "update", "*"}:
+                    effective.append((scope, v))
+    outside = sorted({(scope, v) for scope, v in effective if scope != "argocd"})
+    if outside:
+        fail(f"{ov}: server SA obtains Secret/ConfigMap verbs outside argocd: {outside}")
+    missing = {"create", "list", "watch", "update"} - {v for scope, v in effective if scope == "argocd"}
+    if missing:
+        fail(f"{ov}: server SA missing namespaced argocd Secret/ConfigMap verbs: {sorted(missing)}")
+    if any(d.get("kind") == "Role" and d["metadata"].get("namespace") == "argocd" and d["metadata"]["name"] == "gitops-argocd-server" for d in docs):
+        fail(f"{ov}: namespaced server Role must not use the operator-managed name gitops-argocd-server")
 
     # Namespaced bind Role in argocd must be restricted by exact component resourceNames.
     ns_bind = next((d for d in docs if d.get("kind") == "Role" and d["metadata"].get("namespace") == "argocd" and d["metadata"]["name"] == "openshift-gitops-operator-namespaced-bind"), None)

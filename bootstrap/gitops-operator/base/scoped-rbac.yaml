@@ -5,9 +5,11 @@
 # SERVER_CLUSTER_ROLE=gitops-argocd-server.
 # - Controller ClusterRoles and namespace prerequisite RBAC are per-target and
 #   supplied by the activation overlay (GCP-1285 / GCP-1433).
-# - Server and ApplicationSet roles below are static across targets and match
-#   pinned argoproj-labs/argocd-operator@a213c171036a. Re-diff against upstream
-#   operator source on every operator upgrade.
+# - Server and ApplicationSet roles below are static across targets and track
+#   pinned argoproj-labs/argocd-operator@a213c171036a. Server Secret/ConfigMap
+#   create/list/watch/update is namespaced to argocd (GCP-1433); cluster-wide
+#   get/patch/delete remains under GCP-1429. Re-diff against upstream operator
+#   source on every operator upgrade.
 #
 # Note: omitting escalate on the operator manager ClusterRole works on GKE
 # because the OpenShift Config API is absent (so no SCC rules are appended).
@@ -22,9 +24,12 @@ rules:
   - apiGroups: ["*"]
     resources: ["*"]
     verbs: ["get", "patch", "delete"]
+  # Cluster-wide get/patch/delete is retained here (also provided by the
+  # wildcard rule above) under GCP-1429. create/list/watch/update are namespaced
+  # to argocd by the Role below, matching the legacy bootstrap install.
   - apiGroups: [""]
     resources: ["secrets", "configmaps"]
-    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+    verbs: ["get", "patch", "delete"]
   - apiGroups: ["argoproj.io"]
     resources: ["applications", "applicationsets", "appprojects"]
     verbs: ["create", "get", "list", "watch", "update", "delete", "patch"]
@@ -45,6 +50,37 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: gitops-argocd-server
+subjects:
+  - kind: ServiceAccount
+    name: gitops-argocd-server
+    namespace: argocd
+---
+# Namespaced Secret/ConfigMap writes for argocd-server. Deliberately not named
+# "gitops-argocd-server": with SERVER_CLUSTER_ROLE set, the pinned operator
+# deletes its default namespaced Role/Binding of that name (reconcileRole).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gitops-argocd-server-secret-configmap
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+rules:
+  - apiGroups: [""]
+    resources: ["secrets", "configmaps"]
+    verbs: ["create", "list", "watch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gitops-argocd-server-secret-configmap
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gitops-argocd-server-secret-configmap
 subjects:
   - kind: ServiceAccount
     name: gitops-argocd-server

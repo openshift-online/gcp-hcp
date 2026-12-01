@@ -95,6 +95,19 @@ must supply:
   `namespaces` for tracking-label bookkeeping but removes `create`/`delete`.
   `argocd-operator@a213c171036a` only reads namespace objects and updates tracking
   labels; it never creates or deletes `Namespace` objects.
+- **Manager Token and Collection Delete RBAC (`GCP-1433`):** The generated
+  manager ClusterRole no longer grants `create` on `serviceaccounts/token`.
+  `argocd-operator@a213c171036a` has no `CreateToken`/`TokenRequest` call, so
+  the grant was unused; `pods/eviction` create remains. The RBAC rule also
+  drops `deletecollection`. Owned cleanup lists by the
+  `argocd.argoproj.io/managed-by` selector and deletes each object
+  (`deleteClusterResources`), which needs `list` and `delete`; RBAC cannot
+  restrict `list` by label.
+- **Server Secret/ConfigMap Scope (`GCP-1433`):** `gitops-argocd-server` keeps
+  cluster-wide `get`/`patch`/`delete` on Secrets and ConfigMaps (via the
+  retained wildcard rule under GCP-1429) but obtains `create`/`list`/`watch`/
+  `update` only from a namespaced Role/RoleBinding in `argocd`, matching the
+  legacy bootstrap install.
 - **Privileged Identity Disposition (`GCP-1429`):** Scoped operator RBAC removes
   unqualified `bind`/`escalate` in favor of a `resourceNames`-bounded `bind` on
   `gitops-hcp-controller-local` and `gitops-argocd-server` (ClusterRoles) and
