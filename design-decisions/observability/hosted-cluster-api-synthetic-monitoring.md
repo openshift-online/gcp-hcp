@@ -39,6 +39,7 @@ That means **no per-cluster resources**: no PSC endpoints, no Service Directory 
     - a `deletionTimestamp` while it is being deleted.
 
     `spec.clusterID` is not populated until HyperShift reconciles the object, so the cluster ID is taken from the namespace name.
+  - Each MC's GKE cluster has its DNS endpoint enabled with external traffic allowed (`dns_allow_external_traffic = true` in the MC config template). The endpoint is reachable from outside the VPC and authenticated by IAM (`container.clusters.connect`) and then Kubernetes RBAC. The probers, including the public one that has no VPC, read the HostedClusters through it.
   - GKE names each hosted cluster's load balancer forwarding rules with a description containing `networking.gke.io/service-name`:
     - `clusters-<clusterID>-<name>/private-router` for the internal LB, in both access modes;
     - `clusters-<clusterID>-<name>/router` for the external LB, PublicAndPrivate only.
@@ -288,6 +289,7 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
 
 * **Red Hat-side PSC data-path failures are not detected synthetically:** service attachment, PSC NAT, or firewall rules between them and the ILB. That is the path customer worker nodes use. The PSC producer metrics don't reveal such failures either (tested). **Scope of the guarantee:** `api_up` on the private path means "the kube-apiserver is reachable through the private load balancer from inside the MC's region". It does not mean customer-side reachability over PSC. We accept this gap as part of choosing load balancer direct, and no alert in this design detects it. A compensating signal (for example konnectivity or worker-node connectivity) is tracked as a follow-up in Open Questions, not as a rollout requirement. Teams that need PSC-path coverage should choose alternative 5, which closes it for ~$7.30 per cluster per month.
 * The probers depend on the MC's Kubernetes API (through the GKE DNS endpoint) for the expected set. If it is unavailable they keep probing every load balancer and the prober-health alert pages, but creating and deleting clusters may page during that window.
+* The probers depend on the MC's GKE DNS endpoint staying enabled for external traffic. If a production MC disables that, both probers would need to join the MC VPC and use the private endpoint instead (not tested).
 * A cluster that never becomes available is never probed. Provisioning failures are a creation-time concern, outside this design.
 * Probes come from a single location, the MC's region. A regional Google Cloud problem could look like an outage. This is accepted for simplicity; the MC-wide alert and prober-health alert help distinguish the two.
 * Alert latency is about 4–5.5 minutes, roughly 1–2 minutes slower than uptime checks, partly because `/livez` stays healthy during graceful shutdown.
@@ -324,7 +326,7 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
 * **Builds:** function builds use a dedicated build service account, not the default compute account, which stays disabled.
 * **Probe requests:** anonymous `GET /livez`, with no credentials needed or stored.
 * **TLS:** fully verified on both paths, so expired, wrong or mis-routed certificates count as down.
-* **Network:** the private prober reaches the load balancers only through a dedicated egress subnet in the MC VPC, and reaches the Kubernetes API through the GKE DNS endpoint (see Open Questions). No ILB global access is enabled, and nothing in the customer project is touched.
+* **Network:** the private prober reaches the load balancers only through a dedicated egress subnet in the MC VPC, and reaches the Kubernetes API through the GKE DNS endpoint, which is authenticated by IAM and RBAC (see Assumptions). No ILB global access is enabled, and nothing in the customer project is touched.
 * **Data:** prober logs contain cluster API hostnames; they follow the MC project's normal log retention and access controls.
 
 ### Cost:
@@ -364,11 +366,10 @@ Estimates for **1,000 hosted clusters** (10 MCs × 100), half of them PublicAndP
 
 ## Open Questions
 
-1. **Kubernetes API access path:** the spike reached the MC's Kubernetes API through the GKE DNS endpoint, which is authenticated by IAM and, in dev, reachable from outside the VPC (`allowExternalTraffic`). The public prober has no VPC, so it relies on that. Decide whether that posture is acceptable for production MCs, or whether both probers should join the MC VPC and use the private endpoint (not tested).
-2. **Compensating signal for Red Hat-side PSC failures (follow-up, not a rollout blocker):** name and test an alert for the gap described under Consequences, or revisit alternative 5.
-3. **Missing-execution alert:** define and test the absence alert for each synthetic monitor (see Alerting), for example by removing the invoker role or pausing the monitor.
-4. **Rolling restarts:** run a rolling restart of the probed cluster's own kube-apiserver and router with the prober running (the spike only restarted a neighbouring cluster's router, 28/28 probes healthy) to confirm the no-suppression stance produces no pages.
-5. **Scale:** exercise the paginated HostedCluster list and the probe fan-out at about 100 clusters on one MC, the MC-wide inhibition and the eligibility-missing alert (none exercised with the test environment's three clusters).
+1. **Compensating signal for Red Hat-side PSC failures (follow-up, not a rollout blocker):** name and test an alert for the gap described under Consequences, or revisit alternative 5.
+2. **Missing-execution alert:** define and test the absence alert for each synthetic monitor (see Alerting), for example by removing the invoker role or pausing the monitor.
+3. **Rolling restarts:** run a rolling restart of the probed cluster's own kube-apiserver and router with the prober running (the spike only restarted a neighbouring cluster's router, 28/28 probes healthy) to confirm the no-suppression stance produces no pages.
+4. **Scale:** exercise the paginated HostedCluster list and the probe fan-out at about 100 clusters on one MC, the MC-wide inhibition and the eligibility-missing alert (none exercised with the test environment's three clusters).
 
 ## References
 
