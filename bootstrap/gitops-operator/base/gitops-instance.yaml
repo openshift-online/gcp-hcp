@@ -33,10 +33,10 @@ spec:
   # Mirrors bootstrap/argocd/argocd-cm-patch.yaml so argocd-server initializes
   # its OIDC client consistently. As recorded in GCP-1283, Dex authproxy trusts
   # X-Goog-Authenticated-User-Email and does not enforce allowedDomains itself;
-  # IAP/IAM admits the public login path. Direct in-cluster access is a separate
-  # pre-activation gate (see README): restrict argocd-server ingress to the
-  # trusted proxy path or validate the IAP assertion before Dex. A successful
-  # IAP login does not prove that direct access is denied.
+  # IAP/IAM admits the public login path. This seed adds neither signed-IAP
+  # assertion validation nor direct backend isolation (see README). A successful
+  # IAP login does not prove direct access is denied; existing target security
+  # requirements and owner disposition remain applicable.
   sso:
     provider: dex
     dex:

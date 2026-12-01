@@ -63,18 +63,17 @@ must supply:
    installation may still own `argocd-cm` without an `ArgoCD` CR; in that case
    use a reviewed ConfigMap-only handoff copy. Fresh targets with neither object
    need no seed handoff; they still need the single-owner opt-in above.
-4. **Per-target Argo CD server ingress boundary.** Before the seed reconciles,
-   restrict ingress to `argocd-server` pods to the trusted IAP proxy path, or
-   validate the IAP assertion before requests reach Dex. `base/gitops-instance.yaml`
-   mirrors the existing `bootstrap/argocd/argocd-cm-patch.yaml` authproxy
-   connector, and the legacy `argocd-server-network-policy` admits all ingress.
-   A successful IAP login does not prove that direct in-cluster access is denied.
-   The pre-existing signed-IAP/direct-backend hardening criterion recorded in
-   [`docs/gitops-migration/gcp-1283/ARGOCD_IAP_VALIDATION.md`](../../docs/gitops-migration/gcp-1283/ARGOCD_IAP_VALIDATION.md)
-   remains open and is not resolved by this package.
 
 ## Operational Boundaries
 
+- **Existing IAP trust boundary:** The seed mirrors the legacy authproxy
+  connector, which trusts headers; the legacy server NetworkPolicy admits all
+  ingress. This package adds neither signed-IAP assertion validation nor direct
+  backend isolation. A successful IAP login does not prove direct access is
+  denied. The inherited concern and evidence limits are recorded in
+  [`GCP-1283's validation record`](../../docs/gitops-migration/gcp-1283/ARGOCD_IAP_VALIDATION.md).
+  Existing target security requirements and owner disposition still apply;
+  this package neither resolves nor waives them or selects a new network design.
 - **Shared Argo CD CRDs (`applications`, `applicationsets`, `appprojects`):**
   During brownfield adoption, active `bootstrap/argocd/install.yaml` continues
   to own these three CRDs (as exercised in `GCP-1288`). When retiring legacy
