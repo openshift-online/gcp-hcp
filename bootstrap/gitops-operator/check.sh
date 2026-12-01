@@ -343,10 +343,8 @@ for ov in ("mc-region", "global", "global-fresh"):
         # GCP-1433: cleanup lists by selector and deletes each owned object; it
         # never uses collection delete. RBAC cannot label-scope list.
         for r in mgr_cr.get("rules", []):
-            res = set(r.get("resources") or [])
-            if r.get("apiGroups") == ["rbac.authorization.k8s.io"] \
-                    and ("clusterrolebindings" in res or "*" in res) \
-                    and "deletecollection" in rule_verbs(r):
+            if rule_matches(r, "rbac.authorization.k8s.io", "clusterrolebindings") \
+                    and (rule_verbs(r) & {"deletecollection", "*"}):
                 fail(f"{ov}: manager ClusterRole must not grant deletecollection on RBAC collections")
         if not any(
             r.get("apiGroups") == ["rbac.authorization.k8s.io"]
@@ -379,15 +377,22 @@ for ov in ("mc-region", "global", "global-fresh"):
         cluster_scope = b["kind"] == "ClusterRoleBinding" and role["kind"] == "ClusterRole"
         scope = "cluster" if cluster_scope else b["metadata"].get("namespace")
         for r in role.get("rules") or []:
-            if rule_matches(r, "", "secrets") or rule_matches(r, "", "configmaps"):
-                for v in rule_verbs(r) & {"create", "list", "watch", "update", "*"}:
-                    effective.append((scope, v))
-    outside = sorted({(scope, v) for scope, v in effective if scope != "argocd"})
+            for resource in ("secrets", "configmaps"):
+                if rule_matches(r, "", resource):
+                    for v in rule_verbs(r) & {"create", "list", "watch", "update", "*"}:
+                        effective.append((scope, resource, v))
+    outside = sorted({(scope, resource, v) for scope, resource, v in effective if scope != "argocd"})
     if outside:
         fail(f"{ov}: server SA obtains Secret/ConfigMap verbs outside argocd: {outside}")
-    missing = {"create", "list", "watch", "update"} - {v for scope, v in effective if scope == "argocd"}
+    missing = {
+        resource: sorted({"create", "list", "watch", "update"} - {
+            v for scope, target, v in effective if scope == "argocd" and target == resource
+        })
+        for resource in ("secrets", "configmaps")
+    }
+    missing = {resource: verbs for resource, verbs in missing.items() if verbs}
     if missing:
-        fail(f"{ov}: server SA missing namespaced argocd Secret/ConfigMap verbs: {sorted(missing)}")
+        fail(f"{ov}: server SA missing namespaced argocd Secret/ConfigMap verbs: {missing}")
     if any(d.get("kind") == "Role" and d["metadata"].get("namespace") == "argocd" and d["metadata"]["name"] == "gitops-argocd-server" for d in docs):
         fail(f"{ov}: namespaced server Role must not use the operator-managed name gitops-argocd-server")
 
