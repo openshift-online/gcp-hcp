@@ -202,11 +202,10 @@ zone is reconciled opt-in by the PSC controller,
   the `external-api-cert` pattern) covers `console.<cluster-domain>`, and
   GCP-1202 proved it serving the console. What is new is the delivery path: the
   wildcard secret must reach the guest `openshift-config` namespace as a
-  `componentRoutes` `servingCertKeyPairSecret`. The recommended mechanism is a
-  purpose-built extension of the ingress-default-certificate sync chain (HO →
-  control-plane namespace → guest), with the same secret also written to guest
-  `openshift-config` under a fixed name; no generic sync mechanism exists today
-  (see Open Questions).
+  `componentRoutes` `servingCertKeyPairSecret`. No generic sync mechanism
+  exists today; both candidate delivery designs extend the proven
+  ingress-default-certificate sync chain (HO → control-plane namespace →
+  guest) — see Open Questions.
   Compared with `design-decisions/networking/google-managed-certificates.md`:
   Google-managed `ManagedCertificate` resources are not applicable here — they
   require a GCE ingress with HTTP-01 validation, while the console is served by
@@ -411,19 +410,44 @@ Supported mechanisms, strongest first:
    (`reconcileIngressDefaultCertSync`), HCCO copies HCP-namespace → guest
    (it holds both clients and is cluster-admin in the guest as
    `system:hosted-cluster-config`, and already writes guest
-   `openshift-config` for OIDC client secrets). Recommended path for this
-   decision: a purpose-built extension of the existing ingress default-cert
-   chain — when the ingress default certificate is configured, HCCO also
-   writes the synced secret into guest `openshift-config` under a fixed name,
-   reusing the `IngressDefaultCertificateSynced` condition (a few lines in
-   `reconcileIngressController`; no new CRD or security surface). The
-   `*.<cluster-domain>` wildcard can serve as both the IC default certificate
-   and the componentRoutes secret, so one write covers the need. Remaining
-   owner choice: HCCO (natural, follows the chain) vs. CPO. A generic
-   `spec`-level sync list (source secret/configmap → guest namespace/name) is
-   feasible as a follow-up (~10–14 files) but requires a destination-namespace
-   allowlist and name-derivation rules to prevent privilege escalation and
-   clobbering of HyperShift-managed guest secrets.
+   `openshift-config` for OIDC client secrets). No new RBAC is needed on
+   either side. A generic `spec`-level sync list (source secret/configmap →
+   guest namespace/name) was considered and rejected: it requires a
+   destination-namespace allowlist and name-derivation rules to prevent
+   privilege escalation and clobbering of HyperShift-managed guest secrets,
+   and the need does not justify that surface. Two purpose-built designs
+   remain, both acceptable and to be debated:
+
+   **(a) Reuse `defaultCertificate` as the single source.** HCCO additionally
+   writes the already-synced ingress default certificate secret into guest
+   `openshift-config` under the name referenced by
+   `spec.configuration.ingress.componentRoutes[].servingCertKeyPairSecret`
+   whenever componentRoutes references one. Zero new spec fields; the
+   destination is driven entirely by the existing componentRoutes reference,
+   which already expresses "custom hostname + which guest secret it lands in".
+   Trade-off: one secret then serves both the IngressController default
+   certificate and the custom-hostname route, so the certificate must carry
+   both `*.apps.<domain>` and `console.<cluster-domain>` SANs — coupling the
+   GCP-314 apps-wildcard certificate story to the console-hostname story
+   (single issuance, single renewal, shared blast radius).
+
+   **(b) Duplicate the chain with a sibling field.** A new purpose-built
+   reference next to `defaultCertificate` (e.g.
+   `spec.operatorConfiguration.ingressOperator.componentRoutesCertificate.name`,
+   an `IngressDefaultCertificateReference`-shaped field): same
+   HO→HCP→guest sync shape, fixed destination name in guest
+   `openshift-config` (gecko sets the componentRoutes
+   `servingCertKeyPairSecret` name to match), and its own condition (e.g.
+   `IngressComponentRoutesCertificateSynced`, mirroring
+   `IngressDefaultCertificateSynced`). Keeps the two certificates independent —
+   `*.apps` (GCP-314) and `*.<cluster-domain>` (external-api-cert) keep their
+   own SAN sets, issuers and renewal owners today. Cost: one new spec field
+   and a mechanical duplication of the proven sync chain (HO reconcile +
+   condition; a few lines in HCCO's `reconcileIngressController`; CRD regen).
+
+   In both designs the sync owner is HCCO (it already performs the second hop)
+   with HO performing the first; CPO remains an alternative owner. Decision
+   between (a) and (b) is deferred to implementation review.
 
 ## References
 
