@@ -13,7 +13,7 @@ Monitor every hosted cluster's kube-apiserver `/livez` with **two Cloud Monitori
 - **Private prober (every hosted cluster):** probes each cluster's private-router internal load balancer from inside the MC's own VPC, in the same region.
 - **Public prober (PublicAndPrivate clusters only):** probes each cluster's public API endpoint over the internet.
 
-Both probers discover clusters from the MC's forwarding rules and learn each cluster's API hostname from its serving certificate. That means **no per-cluster resources**: no PSC endpoints, no Service Directory entries, no Gecko or HyperShift changes. Every probe sends the cluster's hostname and fully verifies TLS. Results go to `custom.googleapis.com/hcp/api_up` and `custom.googleapis.com/hcp/api_cert_expiry_seconds`, labelled `{cluster_id, path, management_cluster}`. PromQL alert policies, following the [integrated alerting framework](integrated-alerting-framework.md), page once per failing cluster and path.
+Both probers discover clusters from the MC's forwarding rules and learn each cluster's API hostname from its serving certificate. That means **no per-cluster resources**: no PSC endpoints, no Service Directory entries, no Gecko or HyperShift changes. Every probe sends the cluster's hostname and fully verifies TLS. Results go to `custom.googleapis.com/hcp/api_up`, labelled `{cluster_id, path, management_cluster}`. PromQL alert policies, following the [integrated alerting framework](integrated-alerting-framework.md), page once per failing cluster and path.
 
 ## Context
 
@@ -51,7 +51,7 @@ Both probers discover clusters from the MC's forwarding rules and learn each clu
      - a PSC endpoint, Service Directory entries and Config Connector resources per cluster, shipped by Gecko;
      - a HyperShift change to accept the monitoring VPC on every attachment;
      - about **$8.50 per cluster per month**, dominated by the PSC endpoints.
-6. **Batched synthetic monitors, load balancer direct (chosen)**: as described in the Decision. No per-cluster resources, no HyperShift or Gecko changes, about **$1.30 per cluster per month**. It does not probe Red Hat's PSC data path (see Consequences).
+6. **Batched synthetic monitors, load balancer direct (chosen)**: as described in the Decision. No per-cluster resources, no HyperShift or Gecko changes, about **$1.20 per cluster per month**. It does not probe Red Hat's PSC data path (see Consequences).
 7. **In-cluster probing (e.g. blackbox exporter)**: excluded by the Google-native constraint.
 
 ## Architecture
@@ -127,7 +127,7 @@ sequenceDiagram
         FN->>ILB: new connection, SNI = hostname, GET /livez (5s hard deadline)
         ILB-->>FN: trusted cert + 200 "ok", or error / timeout / cert problem
     end
-    FN->>CM: write api_up{_id, path="private"} and api_cert_expiry_seconds
+    FN->>CM: write api_up{cluster_id, path="private"}
     FN-->>CM: run result (fails only if discovery or the write failed)
 ```
 
@@ -142,7 +142,7 @@ The public prober is the same, except:
 |---|---|---|
 | Prober egress subnet in the MC VPC, prober service accounts, custom role (`compute.forwardingRules.list`), two Cloud Run functions, two synthetic monitors | Terraform, `terraform/modules/management-cluster` (gcp-hcp-infra) | MC |
 | Prober source (one codebase, `MODE=private\|public`) | Node.js function source in gcp-hcp-infra (`functions/hc-api-prober`), unit-tested. Synthetic monitors require the Node.js runtime and functions built from source, not container images. | — |
-| Alert policies (per-cluster, coverage, MC-wide, certificate, prober health) and the `hcp:cluster:probe_suppressed` recording rule | `MonitoringAlertPolicy` via Config Connector/ArgoCD in the alerting-policies chart, per the [integrated alerting framework](integrated-alerting-framework.md) | MC |
+| Alert policies (per-cluster, coverage, MC-wide, prober health) and the `hcp:cluster:probe_suppressed` recording rule | `MonitoringAlertPolicy` via Config Connector/ArgoCD in the alerting-policies chart, per the [integrated alerting framework](integrated-alerting-framework.md) | MC |
 | GMP export allowlist entries for the HyperShift lifecycle metrics | `helm/charts/prometheus-hcp` (gcp-hcp-infra) | — |
 
 Nothing is created per hosted cluster. A new cluster appears in the next run (≤ 60s) once GKE has created its load balancers, and disappears when they're deleted.
@@ -159,7 +159,7 @@ Nothing is created per hosted cluster. A new cluster appears in the next run (�
 
 * **Metrics** (monitored resource `global`; labels `cluster_id` = HyperShift cluster ID, `path` = `private` | `public`, `management_cluster`). Custom metric label keys must start with a letter, so `_id` is rejected (tested: "label key '_id' contains invalid characters"). Queries map `cluster_id` → `_id` with `label_replace` to join HyperShift/GMP metrics:
   * `custom.googleapis.com/hcp/api_up`: gauge, 1/0.
-  * `custom.googleapis.com/hcp/api_cert_expiry_seconds`: seconds until the presented certificate's `notAfter`, recorded even when verification fails.
+  * Certificate expiry is not exported. The probe still verifies the certificate (an expired one is down, with reason `CERT_HAS_EXPIRED`), but expiry-ahead alerting is a separate alert built on cert-manager metrics, owned outside this design.
 * Endpoint IPs are deliberately not labels, so a cluster's history never splits.
 * **Per-cluster availability** (PromQL, usable from Grafana):
   ```promql
@@ -215,9 +215,6 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
       and max by (cluster_id) (present_over_time({"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global","path"="private"}[10m]))
     ```
     It fires for 24h after an intentional PublicAndPrivate → Private change, which is acceptable for a ticket. Not yet tested: the 24h range and this expression.
-* **Certificate:**
-  * `api_cert_expiry_seconds < 0` → **"API certificate expired"** (page). This fires together with API down, so the cause is explicit.
-  * `< 20 days` → **"API certificate renewal stuck"** (warning). cert-manager renews at 30 days remaining.
 * **Prober unhealthy (page):** the synthetic monitor's own `uptime_check/check_passed` is failing (discovery or metric write).
 * **Paging behaviour:** Cloud Monitoring opens one incident per (`_id`, `path`) label set, which maps to one PagerDuty incident per cluster and path. A PublicAndPrivate cluster fully down opens two. MC-wide inhibition is the fan-out control for the diagnose agent.
 * **Alert latency ≈ 4–5.5 min:**
@@ -237,14 +234,14 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
     * no customer-project dependency;
     * every region with no ILB global access;
     * per-cluster metrics and alerts;
-    * about $1.30 per cluster per month.
+    * about $1.20 per cluster per month.
   * Discovery from forwarding rules and hostnames from certificates mean **nothing is created per hosted cluster**: no PSC endpoints, no Service Directory entries, no Gecko manifests, no HyperShift change, no per-cluster Monitoring objects or quota.
   * The cost is not actively probing Red Hat's PSC data path. We accept that, rather than pay about $7.30 more per cluster per month and add a per-cluster PSC endpoint, a Config Connector chain and a HyperShift accept-list change.
 * **Evidence** (GCP-346 spike, dev environment in northamerica-northeast2, 2026-11-12/13):
   * **Load balancer direct, tested with ILB global access off on every cluster:**
     * the private prober discovered both test clusters from forwarding rules;
     * it learned their hostnames from the internal certificates;
-    * it fully verified their public certificates over SNI, recording 89 days to expiry;
+    * it fully verified their public certificates over SNI;
     * it answered in 22–25 ms.
 
     | Injected failure (Private cluster) | Load balancer direct alert | PSC-endpoint prober (alt. 5) |
@@ -276,7 +273,7 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
   | 3. Private uptime check → PSC | — | — | — | not viable | — |
   | 4. Per-cluster synthetic monitor | yes | depends on path | yes | function + monitor | ~$52 |
   | 5. Batched, PSC endpoints | yes | **detected** | yes | PSC endpoint + SD + Config Connector, HyperShift change | ~$8.60 |
-  | **6. Batched, load balancer direct** | **yes** | missed | **yes** | **none** | **~$1.30** |
+  | **6. Batched, load balancer direct** | **yes** | missed | **yes** | **none** | **~$1.20** |
   | 7. In-cluster probing | — | no | yes | — | excluded |
 
 ## Consequences
@@ -284,10 +281,10 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
 ### Positive
 
 * Red Hat learns about API outages within about 4–5.5 minutes, per cluster and per path, including Private clusters probed over the private network.
-* Expired or stuck-renewal API certificates are detected and named explicitly, on both paths.
+* An expired or untrusted API certificate counts as down on both paths, with the reason logged. Advance warning of expiry comes from a separate cert-manager based alert.
 * No per-cluster resources, lifecycle or quota, and no Gecko, Config Connector or HyperShift changes. Monitoring follows GKE's load balancers automatically.
 * No ILB global access, no monitoring VPC, no PSC endpoints.
-* About $1.30 per hosted cluster per month (~$1,300 per 1,000 clusters).
+* About $1.20 per hosted cluster per month (~$1,200 per 1,000 clusters).
 * One metric gives per-cluster availability reporting, dashboards and alerting. Alerts are suppressed for silenced, limited-support, creating and deleting clusters, and inhibited during MC-wide failures.
 
 ### Negative
@@ -309,8 +306,8 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
   * The prober egress subnet needs only a few IPs (a /26 suffices).
   * Limits: 1,000 simultaneously open alerts per policy (one policy set per MC); 30 labels per custom metric; 200k active series per custom metric on `global`.
 * **Observability**:
-  * Per-cluster `api_up` and `api_cert_expiry_seconds` series.
-  * Structured prober logs per target: cluster, target, hostname, reason, latency, certificate days left.
+  * Per-cluster `api_up` series.
+  * Structured prober logs per target: cluster, target, hostname, reason, latency.
   * The synthetic monitors' own pass/fail and run history.
   * Coverage, MC-wide and prober-health alerts.
 * **Resiliency**:
@@ -337,11 +334,11 @@ Estimates for **1,000 hosted clusters** (10 MCs × 100), half of them PublicAndP
 | Probing | 1,500 checks × 3 regions ≈ $55,300 | 2 synthetic monitors × 10 MCs = $1,037 | **$1,037** |
 | Per-cluster PSC endpoints | — | 1,000 × ~$7.30 ≈ $7,300 ⚠️ | — |
 | Cloud Run compute | — | ~$10 | ~$10 |
-| Custom metrics (`api_up` + cert expiry, ~990 MiB/month) | — | ~$200–260 | ~$200–260 |
+| Custom metrics (`api_up`, ~500 MiB/month) | — | ~$100–130 | ~$100–130 |
 | Alerting (estimate) | small | ~$30 | ~$30 |
-| **Total / month** | **≈ $55,300** | **≈ $8,600** | **≈ $1,300 (≈ $1.30/HC)** |
+| **Total / month** | **≈ $55,300** | **≈ $8,500** | **≈ $1,200 (≈ $1.20/HC)** |
 
-* **The $1.30 headline assumes full MCs (100 clusters).** The two monitors are a fixed ~$104 per MC per month; the rest is ~$0.27 per cluster. At 10 clusters on an MC that's ~$10.60 per cluster, at 50 it's ~$2.30, at 100 it's ~$1.30.
+* **The $1.20 headline assumes full MCs (100 clusters).** The two monitors are a fixed ~$104 per MC per month; the rest is ~$0.15 per cluster. At 10 clusters on an MC that's ~$10.50 per cluster, at 50 it's ~$2.20, at 100 it's ~$1.20.
 * Synthetic monitors cost $1.20 per 1,000 executions, billed per execution regardless of how many clusters are probed. Uptime checks cost $0.30 per 1,000 executions per region.
 * Custom metrics are billed by ingested bytes (~8 bytes per point). The free ingestion tier is shared across the billing account, so it isn't counted on.
 * ⚠️ The PSC endpoint price (~$0.01 per endpoint-hour) is not verified; it only affects alternative 5.
@@ -354,7 +351,6 @@ Estimates for **1,000 hosted clusters** (10 MCs × 100), half of them PublicAndP
 * **Runbook:** the per-(cluster, path) alert carries the cluster ID and path, and links to prober logs, which hold the failure reason.
   * `private` and `public` both down: API or router.
   * `public` only: public LB, DNS or certificate.
-  * Certificate alert: cert-manager renewal.
   * MC-wide alert: prober, egress subnet or MC.
 * **Planned maintenance:** silence clusters through the existing `hypershift_cluster_silence_alerts` / `hcp:cluster:alertable` mechanism.
 
