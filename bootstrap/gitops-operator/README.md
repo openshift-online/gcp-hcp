@@ -54,8 +54,13 @@ must supply:
    prerequisite `Role`/`RoleBinding`s from `GCP-1285`/`GCP-1433`), plus a patch
    appending them to `ArgoCD/argocd/gitops` `config.kubernetes.io/depends-on`.
 3. **Day-two single-owner opt-in** in `gcp-hcp-infra` `argocd-config`
-   (`operator.scopedControllerRoles: true`, `operator.controllerPermissions.owner: bootstrap`)
-   and source-declared handoff/release using `bootstrap/components/argocd-config-{handoff,release}/`.
+   (`operator.scopedControllerRoles: true`, `operator.controllerPermissions.owner: bootstrap`).
+   Only a brownfield target with a competing owner for `ArgoCD/argocd/gitops` or
+   `ConfigMap/argocd/argocd-cm` also source-declares the handoff and release
+   stages using `bootstrap/components/argocd-config-{handoff,release}/`, in the
+   separate approved order in `docs/openshift-gitops-configuration-handoff.md`.
+   A fresh or Argo CD-only target has no competing seed owner, so those
+   components do not apply; it still needs the single-owner opt-in above.
 
 ## Operational Boundaries
 
@@ -63,7 +68,9 @@ must supply:
   During brownfield adoption, active `bootstrap/argocd/install.yaml` continues
   to own these three CRDs (as exercised in `GCP-1288`). When retiring legacy
   `install.yaml` or building an operator-only fresh-cluster parent, run
-  `update.sh --shared-crds-out <path>` to emit the pinned 1.22.2-7 schemas.
+  `update.sh --bundle-dir /path/to/bundle --shared-crds-out <path>` (or
+  `--fetch` with an authenticated `--authfile`) to emit the pinned 1.22.2-7
+  schemas.
 - **Standalone Promoter on Global:** `overlays/global/` emits zero
   `promoter.argoproj.io` objects and `base/gitops-instance.yaml` sets
   `spec.promoter.enabled: false` and `spec.sourceHydrator.enabled: false`,
@@ -79,8 +86,12 @@ must supply:
   `gitops-hcp-controller-local` and `gitops-argocd-server` (ClusterRoles) and
   the five operator-managed component Roles in `argocd` for instance `gitops`.
   Because the manager runs with `WATCH_NAMESPACE=""`, cluster-wide Secret access
-  remains — direct reduction is not full isolation. Privileged identities remain
-  governed by `GCP-1429` and checked against
+  remains — direct reduction is not full isolation. `gitops-argocd-server` also
+  preserves the pinned operator's `policyRuleForServer` cluster-wide
+  `get`/`patch`/`delete` on all resources, which backs supported Argo CD UI/CLI
+  actions on arbitrary managed kinds; narrowing it is an Argo CD functionality
+  and authority decision tracked under `GCP-1429`, not silently assumed here.
+  Privileged identities remain governed by `GCP-1429` and checked against
   `docs/privileged-controller-allowlist.yaml`.
 - **Durable Records (Unchanged):**
   - Rehearsal record: [`docs/gitops-migration/gcp-1288/GCP-1288_LIFECYCLE_REHEARSAL.md`](../../docs/gitops-migration/gcp-1288/GCP-1288_LIFECYCLE_REHEARSAL.md)

@@ -110,6 +110,7 @@ upstream = load_one(os.path.join(op_dir, "UPSTREAM.yaml"))
 allowlist_doc = load_one(os.path.join(repo_root, "docs", "privileged-controller-allowlist.yaml"))
 allowed_images = set(upstream["allowedImages"])
 allowed_priv = {e["identity"] for e in allowlist_doc["entries"]}
+observed_priv = set()
 
 # A. Active bootstrap/ remains opt-in and unaffected.
 root_k = load_one(os.path.join(repo_root, "bootstrap", "kustomization.yaml"))
@@ -154,6 +155,7 @@ def check_privileged_bindings(label, docs):
         if is_priv:
             for s in d.get("subjects") or []:
                 ident = f"{s.get('namespace', '')}/{s.get('name', '')}"
+                observed_priv.add(ident)
                 if ident not in allowed_priv:
                     fail(f"{label}: unregistered privileged identity {ident} via {obj_id(d)} -> {rk}/{rn}")
 
@@ -187,6 +189,12 @@ for ov in ("mc-region", "global", "global-fresh"):
         pod = dep["spec"]["template"]["spec"]
         if [p.get("name") for p in pod.get("imagePullSecrets", [])] != ["redhat-registry-pull-secret"]:
             fail(f"{ov}: Deployment missing imagePullSecrets redhat-registry-pull-secret")
+        pod_sc = pod.get("securityContext") or {}
+        if pod_sc.get("runAsNonRoot") is not True:
+            fail(f"{ov}: Deployment pod must set runAsNonRoot: true")
+        for field in ("hostNetwork", "hostPID", "hostIPC"):
+            if pod.get(field) is True:
+                fail(f"{ov}: Deployment must not set {field}")
         for c in pod.get("containers", []) + pod.get("initContainers", []):
             if c.get("envFrom"):
                 fail(f"{ov}: container {c['name']} uses envFrom (cannot statically verify images)")
@@ -210,6 +218,17 @@ for ov in ("mc-region", "global", "global-fresh"):
             ):
                 if env_map.get(k, {}).get("value") != expected:
                     fail(f"{ov}: manager env {k} != {expected!r}")
+            sc = c.get("securityContext") or {}
+            if sc.get("allowPrivilegeEscalation") is not False:
+                fail(f"{ov}: container {c['name']} must set allowPrivilegeEscalation: false")
+            if sc.get("readOnlyRootFilesystem") is not True:
+                fail(f"{ov}: container {c['name']} must set readOnlyRootFilesystem: true")
+            if sc.get("runAsNonRoot") is not True:
+                fail(f"{ov}: container {c['name']} must set runAsNonRoot: true")
+            if sc.get("privileged") is True:
+                fail(f"{ov}: container {c['name']} must not run privileged")
+            if (sc.get("capabilities") or {}).get("drop") != ["ALL"]:
+                fail(f"{ov}: container {c['name']} must drop ALL capabilities")
 
     # Manager ClusterRole scoped bind invariant.
     mgr_cr = next((d for d in docs if d.get("kind") == "ClusterRole" and d["metadata"]["name"] == "openshift-gitops-operator-controller-manager"), None)
@@ -358,6 +377,16 @@ for ov in ("mc-region", "global", "global-fresh"):
             dfs(node)
 
     check_privileged_bindings(ov, docs)
+
+# Every allowlisted identity must match its inRepo classification: an in-repo
+# identity must be bound in a checked render, and an identity managed outside
+# this repository must not appear in one.
+for entry in allowlist_doc["entries"]:
+    seen = entry["identity"] in observed_priv
+    if entry["inRepo"] and not seen:
+        fail(f"allowlist: inRepo entry {entry['identity']} is not bound in any checked render")
+    if not entry["inRepo"] and seen:
+        fail(f"allowlist: non-inRepo entry {entry['identity']} is bound in a checked render")
 
 # C. Activation + release + quiesce composition checks.
 act_docs = load_docs(os.path.join(tmp_dir, "act-forward.yaml"))
