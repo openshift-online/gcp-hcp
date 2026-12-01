@@ -12,7 +12,8 @@ Serve the private-preview, worker-side OpenShift console at the migration-stable
 hostname **`console.<cluster-domain>`** (a sibling of `api.<cluster-domain>` in
 the regional zone), configured through the guest cluster's
 `ingresses.config.openshift.io` `spec.componentRoutes` and published with a
-control-plane-side DNSEndpoint. Do **not** ship the default ingress hostname
+control-plane-side DNSEndpoint: a static CNAME, created at provisioning, to a
+name covered by the customer-zone `*.apps` wildcard. Do **not** ship the default ingress hostname
 `console-openshift-console.apps.<cluster-domain>`, because the planned
 GCP-1352 move to a control-plane-side console would change the console URL and
 force every customer to re-register the OIDC redirect URI in their IdP — the
@@ -139,19 +140,31 @@ by the wildcard. External-dns is not involved in this path.
 **Migration-stable hostname (new machinery required)**: no existing component
 creates a record for a name outside the apps domain. The ingress operator only
 creates wildcard records for IngressController domains, and there is no guest
-`DNS` resource in HyperShift or OpenShift that would do it. The record must be
-triggered by a **DNSEndpoint created control-plane-side** (in the HCP namespace,
-like the AWS NS-delegation precedent in
+`DNS` resource in HyperShift or OpenShift that would do it. The record is a
+**DNSEndpoint created control-plane-side** (in the HCP namespace, like the AWS
+NS-delegation precedent in
 `hypershift/control-plane-operator/controllers/hostedcontrolplane/aws_ingress_dns.go`
 `reconcileDNSEndpoint`, lines 251–290) with
-`console.<cluster-domain>` → the guest default router load balancer address.
-The natural owner is the control-plane-operator / hostedclusterconfigoperator,
-which already reads the guest IngressController status
-(`hypershift/control-plane-operator/hostedclusterconfigoperator/controllers/resources/ingress/reconcile.go`,
-`EffectiveEndpointPublishingStrategy`) and can learn the router LB address the
-same way the guest ingress operator does. External-dns then materializes the
-record in the regional zone via its `crd` source. An alternative variant reuses
-the KubeVirt default-ingress passthrough pattern
+`console.<cluster-domain>` **CNAME → a name covered by the customer-zone
+`*.apps` wildcard** (for example the default console route host
+`console-openshift-console.apps.<domain>`, or a fixed label such as
+`console.apps.<domain>` — both resolve through wildcard matching). The CNAME
+target is deterministic from the cluster name and domain, so the record can be
+created upfront at provisioning and is static for the life of the worker-side
+deployment: the guest ingress operator's `*.apps` wildcard record tracks the
+router load balancer, and the CNAME follows it. No component needs to discover
+or watch the load balancer address, and the record is simply re-pointed at the
+control-plane LB when GCP-1352 lands. External-dns materializes the record in
+the regional zone via its `crd` source (CNAME is in its managed record types).
+The natural owner is gecko, which already applies the
+`external-api-cert` Certificate in the HCP namespace and sets
+`spec.configuration.ingress` on the HostedCluster — DNS record, certificate and
+hostname config then have one owner. Control-plane-operator / HCCO is the
+alternative owner if the record ever needs to track a non-deterministic target
+(HCCO already reads the guest IngressController status,
+`EffectiveEndpointPublishingStrategy`); with the static CNAME this is not
+required. An alternative traffic variant reuses the KubeVirt default-ingress
+passthrough pattern
 (`ReconcileDefaultIngressPassthroughService`/`ReconcileDefaultIngressPassthroughRoute`
 in the same file): a Route on the management-cluster shared router with host
 `console.<cluster-domain>` and backends at the guest routers, which external-dns
@@ -241,8 +254,8 @@ Supported mechanisms, strongest first:
    because the GCP-1352 migration changes the console URL and the OIDC redirect
    URI for every existing cluster.
 2. **Migration-stable hostname `console.<cluster-domain>`** (chosen): component
-   routes + wildcard reuse + one new DNSEndpoint reconciliation and one new
-   secret sync.
+   routes + wildcard reuse + one static DNSEndpoint (CNAME to the apps
+   wildcard, applied at provisioning) and one new secret sync.
 3. **Defer the choice** (ship the default hostname, do not freeze the redirect
    URI yet): keeps options open but blocks the day-2 external OIDC contract and
    embeds a known-breaking change into private preview.
@@ -256,8 +269,9 @@ Supported mechanisms, strongest first:
   redirect URIs — each redirect URI must be an exact HTTPS match", and ARO HCP
   "registers an exact per-cluster callback derived from the created cluster's
   console URL"). A hostname that is known to change under GCP-1352 cannot back a
-  frozen contract. The stable hostname costs one DNSEndpoint reconciliation and
-  one cert-secret sync — both with in-tree precedents — and every piece of it
+  frozen contract. The stable hostname costs one static DNSEndpoint (a CNAME
+  to a deterministic name, no reconciler) and one cert-secret sync — both with
+  in-tree precedents — and every piece of it
   (hostname, zone, wildcard certificate, componentRoutes configuration)
   survives the GCP-1352 migration unchanged, where only the DNS record target
   moves.
@@ -294,20 +308,21 @@ Supported mechanisms, strongest first:
 
 ### Negative
 
-* Two new control-plane code paths on a temporary deployment: a DNSEndpoint
-  reconciler for `console.<cluster-domain>` → guest router LB, and a sync of the
-  `*.<cluster-domain>` wildcard secret into guest `openshift-config`. The
-  DNSEndpoint reconciler becomes dead code at GCP-1352 (the record moves to the
-  control-plane LB); the cert sync and componentRoutes configuration survive.
-* The console record in the regional zone must target a load balancer in the
-  customer project (guest data plane), coupling a Red Hat-zone record to
-  customer-plane infrastructure during private preview; the record target must
-  be re-pointed at migration.
+* One new control-plane code path on a temporary deployment: the sync of the
+  `*.<cluster-domain>` wildcard secret into guest `openshift-config`. (The DNS
+  record needs no reconciler — see below.) The cert sync and the
+  componentRoutes configuration survive the GCP-1352 migration.
+* The console record in the regional zone resolves through the customer-zone
+  `*.apps` wildcard, coupling a Red Hat-zone record to customer-plane
+  infrastructure during private preview; the record is re-pointed at
+  migration. The record is static (a CNAME to a deterministic name), so no
+  component watches the load balancer, but it is also dangling until the guest
+  ingress operator creates the `*.apps` record.
 * Private clusters need extra design: the public regional-zone record does not
-  serve VPC-internal resolution; GCP-1202 solved the private variant with a
-  `-private` Route and a record in the customer VPC (`architecture.md` step 1b),
-  which needs its own owner on the worker-side deployment. Tracked as an open
-  question below.
+  directly serve VPC-internal resolution. The CNAME chain may fall out for free
+  (a VPC resolver following the public CNAME hits the private-zone override at
+  the `*.apps` name), but this is unvalidated; otherwise GCP-1202's `-private`
+  Route pattern needs porting. Tracked as an open question below.
 * The console route's certificate no longer rides the GCP-314 `*.apps` wildcard
   story; the `*.<cluster-domain>` wildcard must be treated as a serving
   dependency of the console (it already is for the API server and OAuth).
@@ -316,13 +331,15 @@ Supported mechanisms, strongest first:
 
 ### Reliability:
 
-* **Resiliency**: the console record is one A/CNAME record managed by
+* **Resiliency**: the console record is one CNAME record managed by
   external-dns with its existing TXT-registry ownership (`--txt-owner-id`), so
   record conflicts and cleanup follow the established external-dns semantics.
-  If the DNSEndpoint reconciler fails, the condition surfaces on the
-  HostedCluster status (same pattern as `GCPDNSAvailable`). Console
-  availability itself remains bounded by the guest ingress (as in GCP-1539),
-  not made worse by this decision.
+  The record is static — created upfront at provisioning, resolved through the
+  guest ingress operator's `*.apps` wildcard, which tracks the router load
+  balancer — so there is no reconciliation loop to fail; a provisioning failure
+  surfaces in the gecko/cluster status. Console availability itself remains
+  bounded by the guest ingress (as in GCP-1539), not made worse by this
+  decision.
 * **Observability**: external-dns logs and the DNSEndpoint CR make the console
   record inspectable on the management cluster; componentRoutes status is
   reported in `ingress.config` `status.componentRoutes`.
@@ -350,25 +367,27 @@ Supported mechanisms, strongest first:
 
 ### Operability:
 
-* Day-1 configuration is declarative on the HostedCluster
-  (`spec.configuration.ingress.componentRoutes`); gecko sets it at provisioning.
+* Day-1 configuration is declarative: gecko applies the componentRoutes on the
+  HostedCluster (`spec.configuration.ingress`), the DNSEndpoint in the HCP
+  namespace, and the `external-api-cert` Certificate — one owner for the whole
+  console exposure configuration.
 * Debugging the console URL now involves three places (componentRoutes config,
   DNSEndpoint/external-dns, cert sync) instead of one (route admission) — the
   main operational cost of this decision, accepted for URL stability.
 
 ## Open Questions / Future Work
 
-1. **Private clusters**: who owns the private `console.<cluster-domain>` record
-   (customer private zone) while the console runs on workers? GCP-1202's
-   `-private` Route pattern needs porting to the worker-side deployment.
-2. **Record target lifecycle**: DNSEndpoint target updates when the guest router
-   LB changes (node pool churn, LB recreation) — the reconciler must watch the
-   guest IngressController status, not reconcile once.
-3. **Downloads route**: apply the same componentRoutes treatment to
+1. **Private clusters**: does the CNAME chain resolve correctly inside the
+   customer VPC (public CNAME → private-zone override at the `*.apps` name)?
+   If not, who owns the private `console.<cluster-domain>` record while the
+   console runs on workers? GCP-1202's `-private` Route pattern is the
+   fallback.
+2. **Downloads route**: apply the same componentRoutes treatment to
    `downloads-<cluster>` for consistency (ROSA HCP customizes both).
-4. **Cert secret sync**: decide the exact sync owner (HO secret sync vs. HCCO)
-   for `*.<cluster-domain>` → guest `openshift-config`, and its condition
-   reporting (mirror `IngressDefaultCertificateSynced`).
+3. **Cert secret sync**: decide the exact sync owner (HO secret sync vs. HCCO
+   vs. gecko writing the guest secret directly) for `*.<cluster-domain>` →
+   guest `openshift-config`, and its condition reporting (mirror
+   `IngressDefaultCertificateSynced`).
 
 ## References
 
