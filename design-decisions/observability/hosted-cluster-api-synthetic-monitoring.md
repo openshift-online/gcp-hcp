@@ -208,13 +208,20 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
       unless on(_id) (hcp:cluster:probe_suppressed == 1)
       unless on(_id) label_replace(present_over_time({"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global","path"="private"}[10m]), "_id", "$1", "cluster_id", "(.*)")
     ```
-  * Public path: no HyperShift metric says which clusters are PublicAndPrivate, so the expectation is learned from history. A cluster that reported a public sample in the last 24h, has none in the last 10m, and is still reporting on the private path has lost its public endpoint (a deleted or broken public load balancer disappears from discovery rather than reporting down):
+  * Public path: needs an independent statement of which clusters *should* have a public endpoint. HyperShift knows it (`spec.platform.gcp.endpointAccess = PublicAndPrivate`) but doesn't export it today. The fix is a small addition to the HyperShift operator's per-cluster metrics, following the pattern of `hypershift_cluster_silence_alerts` (same `namespace`, `name`, `_id` labels). Call it `hypershift_cluster_public_endpoint`, value 1 for PublicAndPrivate and 0 for Private (name to be agreed with the HyperShift team), plus a GMP allowlist entry. The alert is then the same shape as the private one, and catches a public load balancer that never enters discovery, a deleted one, and an outage of any length:
+    ```promql
+    (hypershift_cluster_public_endpoint == 1)
+      and on(_id) (hcp:cluster:alertable == 1)
+      unless on(_id) (hcp:cluster:probe_suppressed == 1)
+      unless on(_id) label_replace(present_over_time({"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global","path"="public"}[10m]), "_id", "$1", "cluster_id", "(.*)")
+    ```
+    Until that metric exists, use this interim history-based rule instead. It only detects the *recent loss* of coverage seen in the last 24h: a new PublicAndPrivate cluster that never gets a public sample, or an outage longer than 24h, is missed. It also fires for 24h after an intentional PublicAndPrivate → Private change, which is acceptable for a ticket.
     ```promql
     (max by (cluster_id) (present_over_time({"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global","path"="public"}[24h]))
       unless max by (cluster_id) (present_over_time({"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global","path"="public"}[10m])))
       and max by (cluster_id) (present_over_time({"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global","path"="private"}[10m]))
     ```
-    **Limits:** this only detects the *recent loss* of previously observed coverage. A new PublicAndPrivate cluster whose public load balancer never enters discovery has no history and never fires it, and a public outage longer than 24h ages out of the window. No independent signal says which clusters should have a public endpoint today, so those cases are an accepted blind spot until one exists (for example if Gecko or HyperShift exposes the endpoint access mode as a metric). It also fires for 24h after an intentional PublicAndPrivate → Private change, which is acceptable for a ticket. Not yet tested: the 24h range and this expression.
+    Not yet tested: either public expression, or the 24h range. The new HyperShift metric is a small change needed only for this coverage alert; the probing itself still needs no HyperShift change.
 * **Prober unhealthy (page):** the synthetic monitor's own `uptime_check/check_passed` is failing (discovery or metric write).
 * **Monitor not running (page), one per monitor:** no `uptime_check/check_passed` result at all for 5 minutes (about five missed 60s runs), using a metric-absence condition scoped to that monitor's check ID. This is separate from a reported failure: if the function, its invoker permission, the schedule or the monitor itself breaks, no result arrives, `api_up` stops, and the per-cluster and MC-wide alerts have nothing to evaluate. Use the monitor's executions rather than `api_up` as the heartbeat, because the public prober legitimately writes no `api_up` when an MC has no PublicAndPrivate clusters. Not yet tested: absence behaviour for synthetic monitors, for example by removing the invoker role or pausing the monitor.
 * **No rolling-restart suppression:** nothing suppresses alerts during restarts of the kube-apiserver, router or private router. A restart that is truly zero downtime never fails two consecutive probes, so it doesn't page; one that drops the API for more than about a minute does, which is the signal we want. Not yet tested: a rolling restart of the probed cluster's own kube-apiserver and router with the prober running (the spike only restarted a neighbouring cluster's router, 28/28 probes healthy). Run that before relying on this.
@@ -367,8 +374,9 @@ Estimates for **1,000 hosted clusters** (10 MCs × 100), half of them PublicAndP
 1. **Multiple base domains per region/MC:** hostnames are learned from each cluster's certificate, and the prober accepts a list (`BASE_DOMAINS`). The open part is where Terraform gets that list for each MC.
 2. **GMP allowlist:** the current export allowlist entry `hypershift_cluster_waiting_initial_avaibility_duration_seconds` is misspelled (HyperShift emits `…availability…`), so the metric is not exported today. Fix it, and add `hypershift_cluster_deleting_duration_seconds`, so `hcp:cluster:probe_suppressed` can suppress creating and deleting clusters.
 3. **`/livez` and etcd:** confirm on the target build whether `/livez` fails during an etcd-only outage (for example scale etcd to 0 in dev and watch `/livez`). If it doesn't, decide whether that gap is acceptable or the probe needs `/readyz` semantics.
-4. **Compensating signal for Red Hat-side PSC failures (follow-up, not a rollout blocker):** name and test an alert for the gap described under Consequences, or revisit alternative 5.
-5. **Missing-execution alert:** define and test the absence alert for each synthetic monitor (see Alerting).
+4. **Public endpoint metric:** agree the HyperShift metric (`hypershift_cluster_public_endpoint` or similar) that exposes `endpointAccess`, so public coverage doesn't depend on the interim history-based rule.
+5. **Compensating signal for Red Hat-side PSC failures (follow-up, not a rollout blocker):** name and test an alert for the gap described under Consequences, or revisit alternative 5.
+6. **Missing-execution alert:** define and test the absence alert for each synthetic monitor (see Alerting).
 
 ## References
 
