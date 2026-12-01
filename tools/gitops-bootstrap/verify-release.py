@@ -18,10 +18,11 @@ things that a successful copy alone does not prove:
   * the containers/image policy is fail-closed (`reject` default, `signedBy`
     with `matchRepoDigestOrExact`), so a typo cannot silently downgrade trust.
 
-The checker accepts the real `containers/image` `dir:` layout: `manifest.json`,
-`version`, config/layer blobs named `<hex>`, and (for `--all`) platform child
-manifests named `<hex>.manifest.json`. An OCI layout (`blobs/sha256/<hex>`) is
-also accepted so the checks work on an `oci:` copy.
+The checker expects the `containers/image` `dir:` layout produced by
+`verify-release.sh`: top-level `manifest.json`, `version`, config/layer blobs
+named `<hex>` (or under `blobs/sha256/<hex>`), and (for `--all`) platform child
+manifests named `<hex>.manifest.json`. Standard `oci:` layouts (`index.json`)
+are not supported.
 
 Everything here is offline and deterministic; tests exercise both passing and
 deliberately broken inputs. See `verify-release.sh` and `release-matrix.yaml`.

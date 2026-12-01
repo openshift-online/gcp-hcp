@@ -421,6 +421,9 @@ fi
 if [[ -n "$SHARED_CRDS_OUTPUT" ]]; then
   [[ ! -e "$SHARED_CRDS_OUTPUT" ]] || die "shared CRD output already exists, refusing to overwrite: $SHARED_CRDS_OUTPUT"
   [[ -d "$(dirname -- "$SHARED_CRDS_OUTPUT")" ]] || die "parent of --shared-crds-output does not exist"
+  python3 -I -c 'import os, sys; sys.exit(0 if os.path.realpath(sys.argv[1]) != os.path.realpath(sys.argv[2]) else 1)' \
+    "$OUTPUT_DIR" "$SHARED_CRDS_OUTPUT" \
+    || die "--output-dir and --shared-crds-output resolve to the same path: $OUTPUT_DIR"
 fi
 [[ -f "$PINS_FILE" ]] || die "pins file not found: $PINS_FILE"
 [[ -f "$ALLOWLIST_FILE" ]] || die "image allowlist not found: $ALLOWLIST_FILE"

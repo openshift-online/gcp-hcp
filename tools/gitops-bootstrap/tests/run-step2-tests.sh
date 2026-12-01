@@ -270,6 +270,8 @@ for bad in Global GLOBAL "" mc2 regions " mc"; do
 done
 expect_fail "existing output directory is never overwritten" "already exists" \
   "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --output-dir "$T/mc"
+expect_fail "colliding --output-dir and --shared-crds-output paths are rejected before assembly" "resolve to the same path" \
+  "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --output-dir "$T/rej10/" --shared-crds-output "$T/./rej10"
 expect_fail "instance name 'argocd' collides with the ESO argocd-cluster Secret" "collides with a parent/day-two identity" \
   "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --instance-name argocd --output-dir "$T/rej2"
 expect_fail "instance name colliding with a parent identity is rejected" "collides with a parent/day-two identity" \
