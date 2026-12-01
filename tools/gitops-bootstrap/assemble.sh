@@ -565,11 +565,11 @@ emit_controller_policy_objects() {
   } > "$WORK_DIR/controller-cluster-policy.yaml"
 }
 
-# Bootstrap-owned finite namespace grants. Deliberately a separate artifact, not
-# part of the child bundle: a Role cannot be applied to a namespace that does not
-# exist yet, and namespace creation stays with the workload owner. The file is
-# applied by the bootstrap/root owner once each namespace exists, before the
-# controller's first sync of that namespace's workloads.
+# Bootstrap-owned finite namespace grants emitted into the child bundle when
+# namespacePrerequisites is non-empty. Each `ensure` entry declares the
+# Namespace (deletion: detach) ahead of its Role/RoleBinding; `existing`
+# entries emit only the Role/RoleBinding. The ArgoCD seed waits on every
+# prerequisite RoleBinding so grants exist before the first workload sync.
 emit_namespace_prerequisites() {
   local entries first=1 obj
   entries="$(jq -c '.namespacePrerequisites // []' <<<"$POLICY_JSON")"
@@ -627,11 +627,15 @@ CONTROLLER_RBAC_RESOURCES='  - controller-rbac.yaml'
 if [[ "$CONTROLLER_POLICY" == "true" ]]; then
   emit_controller_policy_objects
   emit_namespace_prerequisites
-  PLACEHOLDER_FILES+=("$WORK_DIR"/controller-policy.yaml "$WORK_DIR"/controller-cluster-policy.yaml
-    "$WORK_DIR"/namespace-prerequisites.yaml)
+  PLACEHOLDER_FILES+=("$WORK_DIR"/controller-policy.yaml "$WORK_DIR"/controller-cluster-policy.yaml)
   # The policy variant carries the reviewed local role and the cluster
-  # read/write pair instead of the interim-parity wildcard.
-  CONTROLLER_RBAC_RESOURCES=$'  - controller-policy.yaml\n  - controller-cluster-policy.yaml\n  - namespace-prerequisites.yaml'
+  # read/write pair instead of the interim-parity wildcard. Include
+  # namespace-prerequisites.yaml only when prerequisites were emitted.
+  CONTROLLER_RBAC_RESOURCES=$'  - controller-policy.yaml\n  - controller-cluster-policy.yaml'
+  if [[ -f "$WORK_DIR/namespace-prerequisites.yaml" ]]; then
+    PLACEHOLDER_FILES+=("$WORK_DIR"/namespace-prerequisites.yaml)
+    CONTROLLER_RBAC_RESOURCES+=$'\n  - namespace-prerequisites.yaml'
+  fi
 else
   render_template controller-rbac.yaml > "$WORK_DIR/controller-rbac.yaml"
   PLACEHOLDER_FILES+=("$WORK_DIR"/controller-rbac.yaml)

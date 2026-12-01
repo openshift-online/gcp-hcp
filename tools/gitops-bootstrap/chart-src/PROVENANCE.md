@@ -214,12 +214,17 @@ Status and boundaries:
   `resourceNames` to two bundle-owned ClusterRoles replaces them, with the
   operator pointed at those roles. The design, its limits and the residual risk
   are recorded in [the archived CSV RBAC review](https://github.com/openshift-online/gcp-hcp/blob/df1e2c1ce064a3993658c4de29a9577e370f684f/docs/gitops-migration/gcp-1286/GCP-1286_CSV_RBAC_REVIEW.md); it is not a
-  support statement and it has no runtime proof yet.
+  support statement. *(Current status clarification: `scopedRbac` has since run
+  on disposable `linux/amd64` GKE `1.36.4` region and MC fixtures in GCP-1286
+  and GCP-1288; it remains a local role design without vendor certification or
+  persistent-cluster approval.)*
 - It is a **different exception** from the additive Argo CD application
   controller grant in the previous section. GCP-1285 is the exit criterion for
   that application-controller grant **only**; nothing here claims GCP-1285 owns,
   scopes or removes the operator grant.
-- Owner and ticket: GCP HCP GitOps workstream under **GCP-1286**. The review, the
+- Owner and ticket: GCP HCP GitOps workstream under **GCP-1286** (archived CSV
+  RBAC review) and **GCP-1429** (platform privilege position and
+  privileged-controller register; team agreement remains open). The review, the
   comparison against the three cluster roles the current bootstrap installs, the
   GKE-availability breakdown of all 102 API targets and the risk position are in
   [the archived CSV RBAC review](https://github.com/openshift-online/gcp-hcp/blob/df1e2c1ce064a3993658c4de29a9577e370f684f/docs/gitops-migration/gcp-1286/GCP-1286_CSV_RBAC_REVIEW.md).
@@ -307,13 +312,18 @@ backend Deployment is expected on GKE; console, Rollouts, Promoter, agents,
 image updater and must-gather are likewise excluded from core validation. An
 allowlisted image does not mean its component runs.
 
-Outstanding gates, not satisfied by this repository: B1b GKE support tier and a
-named escalation contact; B2 human confirmation of the installation/packaging
-answer (channel guidance says the local chart and the v1beta1-only CRD
-adaptation are acceptable, and the CRD's missing `spec.conversion` is verified);
-B3 the release-specific trust policy record, now an internal decision informed by
-Product Security; B4 operator-wide CSV RBAC owner/risk review. Runtime validation
-and cleanup are separately authorized work.
+Gate status (reconciled with `../release-matrix.yaml`, not a support or
+production-approval claim): B1b GKE support tier and named escalation contact
+remain `pending` and deferred to **GCP-1444**; B2 pre-certification
+validation packaging acceptance by Anand Singh (2026-11-13) is recorded in
+`release-matrix.yaml`; B3 internal trust bar (2026-11-16, Product Security
+confirmation sought via OCPSTRAT-3214) is recorded in `release-matrix.yaml`;
+B4 decided scoped operator-manager identity (`--scoped-rbac`), with platform
+privilege position and register agreement tracked under **GCP-1429**.
+Disposable `linux/amd64` GKE `1.36.4` region and MC lifecycle rehearsal
+(**GCP-1288**) is complete (archived in
+`docs/gitops-migration/gcp-1288/GCP-1288_LIFECYCLE_REHEARSAL.md`); persistent
+rollout and global runtime activation remain separately authorized work.
 
 ## Rebuild
 

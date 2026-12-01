@@ -853,6 +853,36 @@ check "global scoped-only bundle keeps the scoped switch, the bundle-owned role 
     jq -e '([.[] | select(.kind == \"ClusterRole\" and .metadata.name == \"gitops-application-controller-interim-parity\")] | length == 1) and ([.[] | select((.apiVersion // \"\") | test(\"^promoter\\\\.argoproj\\\\.io/\"))] | length == 0)' '$T/global-scoped-built.json' && \
     python3 -I '$TOOL/check-depends-on.py' '$T/global-scoped-built.json'"
 
+# Regressions: namespacePrerequisites is optional (omitted or empty array []).
+# The assembler must omit namespace-prerequisites.yaml cleanly instead of
+# leaving a dangling kustomization/placeholder reference.
+yq eval 'del(.namespacePrerequisites)' "$POLICY_MC" > "$T/policy-mc-no-prereqs.yaml"
+yq eval '.namespacePrerequisites = []' "$POLICY_MC" > "$T/policy-mc-empty-prereqs.yaml"
+yq eval 'del(.namespacePrerequisites)' "$T/policy-global-fixture.yaml" > "$T/policy-global-no-prereqs.yaml"
+for spec in \
+  "mc:omitted:$T/policy-mc-no-prereqs.yaml:$T/mc-policy-no-prereqs" \
+  "mc:empty:$T/policy-mc-empty-prereqs.yaml:$T/mc-policy-empty-prereqs" \
+  "global:omitted:$T/policy-global-no-prereqs.yaml:$T/global-policy-no-prereqs"; do
+  IFS=: read -r ptype plabel pfile pout <<<"$spec"
+  check "assemble $ptype policy with $plabel namespacePrerequisites succeeds cleanly" \
+    "$TOOL/assemble.sh" --type "$ptype" --global-project-id "$SYN_PROJECT" --output-dir "$pout" \
+    --scoped-rbac --controller-policy "$pfile"
+  check "$ptype policy with $plabel namespacePrerequisites omits namespace-prerequisites.yaml from files and kustomization" \
+    bash -c "[[ ! -e '$pout/namespace-prerequisites.yaml' ]] && ! grep -q 'namespace-prerequisites.yaml' '$pout/kustomization.yaml'"
+  kubectl kustomize "$pout" > "$pout-built.yaml" 2>/dev/null
+  j "$pout-built.yaml" > "$pout-built.json"
+  check "$ptype policy with $plabel namespacePrerequisites kustomizes with a valid dependency graph and no interim role" \
+    bash -c "python3 -I '$TOOL/check-depends-on.py' '$pout-built.json' && \
+      jq -e '([.[] | select((.kind == \"ClusterRole\" or .kind == \"ClusterRoleBinding\") and .metadata.name == \"gitops-application-controller-interim-parity\")] | length == 0)
+        and ([.[] | select(.kind == \"Role\" and .metadata.name == \"gitops-hcp-controller\")] | length == 0)
+        and ([.[] | select(.kind == \"ClusterRole\" and .metadata.name == \"gitops-hcp-controller-local\")] | length == 1)
+        and ([.[] | select(.kind == \"ClusterRole\" and .metadata.name == \"gitops-hcp-controller-cluster\")] | length == 1)' '$pout-built.json'"
+done
+check "global policy with omitted namespacePrerequisites keeps scoped-rbac and explicit Promoter/Source Hydrator off flags" \
+  bash -c "jq -e '.[] | select(.kind == \"ArgoCD\") | .spec.defaultClusterScopedRoleDisabled == true and .spec.promoter.enabled == false and .spec.sourceHydrator.enabled == false' '$T/global-policy-no-prereqs-built.json' && \
+    jq -e '([.[] | select((.apiVersion // \"\") | test(\"^promoter\\\\.argoproj\\\\.io/\"))] | length == 0)
+      and ([.[] | select(.kind == \"ClusterRole\" and .metadata.name == \"gitops-argocd-server\")] | length == 1)' '$T/global-policy-no-prereqs-built.json'"
+
 # Negative regressions for the dependency-graph checker, on copies of the real built graph.
 CC_REF='apiextensions.k8s.io/CustomResourceDefinition/controllerconfigurations.promoter.argoproj.io'
 DEP_REF='apps/namespaces/gitops-operator/Deployment/openshift-gitops-operator-controller-manager'
@@ -1134,8 +1164,46 @@ check "generated bundles use only the synthetic project and no real identifiers"
   bash -c "! grep -rEi 'gcp-hcp-commons|rflores|-gke|dev-mgt|dev-reg' '$T/mc' '$T/region' '$T/mc-shared.yaml' '$ROOT/bootstrap-gitops' '$TOOL/pins.yaml' '$TOOL/bundle-templates' --include='*.yaml' --include='*.tmpl'"
 check "active bootstrap/ is unchanged since the merge base with $BOOTSTRAP_BASE_REF (committed, staged, unstaged, untracked)" \
   bootstrap_unchanged "$ROOT" "$BOOTSTRAP_BASE_COMMIT"
-check "nothing outside the runtime bundle and tooling references bootstrap-gitops (inactive)" \
-  bash -c "cd '$ROOT' && ! grep -rIl 'bootstrap-gitops/' --exclude-dir=.git --exclude-dir=bootstrap-gitops --exclude-dir=gitops-bootstrap --exclude-dir=gcp1286 . | grep -q ."
+# Inactive-reference guard: fail if any file outside the anchored inactive
+# bundle/tooling trees or the preserved historical archive under
+# docs/gitops-migration/ references `bootstrap-gitops/`. Uses anchored paths
+# (never broad docs/ or unanchored basename exclusions).
+bootstrap_gitops_unreferenced() {
+  local repo="$1" matches
+  matches="$(
+    cd "$repo" && {
+      grep -rIl 'bootstrap-gitops/' --exclude-dir=.git . || true
+    } | grep -vE '^\./(bootstrap-gitops|tools/gitops-bootstrap|docs/gitops-migration)/' || true
+  )"
+  if [[ -n "$matches" ]]; then
+    echo "unexpected bootstrap-gitops/ reference(s):" >&2
+    printf '%s\n' "$matches" >&2
+    return 1
+  fi
+}
+
+REF_FX="$T/ref-fx"
+mkdir -p "$REF_FX/bootstrap-gitops" "$REF_FX/tools/gitops-bootstrap" "$REF_FX/docs/gitops-migration/gcp-1286" "$REF_FX/bootstrap" "$REF_FX/docs" "$REF_FX/other/gitops-migration"
+echo 'bootstrap-gitops/README.md' > "$REF_FX/bootstrap-gitops/README.md"
+echo 'bootstrap-gitops/parent-artifacts/shared-crds.yaml' > "$REF_FX/tools/gitops-bootstrap/README.md"
+echo 'bootstrap-gitops/parent-artifacts/shared-crds.yaml' > "$REF_FX/docs/gitops-migration/gcp-1286/historical.md"
+check "inactive-reference guard ignores references inside bootstrap-gitops/, tools/gitops-bootstrap/ and archived docs/gitops-migration/" \
+  bootstrap_gitops_unreferenced "$REF_FX"
+echo 'bootstrap-gitops/parent-artifacts/shared-crds.yaml' > "$REF_FX/bootstrap/active.yaml"
+expect_fail "inactive-reference guard rejects an active reference under bootstrap/" "unexpected bootstrap-gitops/ reference" \
+  bootstrap_gitops_unreferenced "$REF_FX"
+rm -f "$REF_FX/bootstrap/active.yaml"
+echo 'bootstrap-gitops/README.md' > "$REF_FX/docs/active-guide.md"
+expect_fail "inactive-reference guard rejects a non-archive reference under docs/" "unexpected bootstrap-gitops/ reference" \
+  bootstrap_gitops_unreferenced "$REF_FX"
+rm -f "$REF_FX/docs/active-guide.md"
+echo 'bootstrap-gitops/README.md' > "$REF_FX/other/gitops-migration/active.yaml"
+expect_fail "inactive-reference guard does not exclude unanchored gitops-migration basenames" "unexpected bootstrap-gitops/ reference" \
+  bootstrap_gitops_unreferenced "$REF_FX"
+rm -f "$REF_FX/other/gitops-migration/active.yaml"
+
+check "nothing outside the runtime bundle, tooling and historical migration archive references bootstrap-gitops (inactive)" \
+  bootstrap_gitops_unreferenced "$ROOT"
 check "shell scripts pass bash -n" \
   bash -c "for f in '$TOOL/assemble.sh' '$TOOL/render.sh' '$TOOL/chart-src/build-charts.sh' '$HERE/run-step2-tests.sh'; do bash -n \"\$f\" || exit 1; done"
 check "python helpers parse" \

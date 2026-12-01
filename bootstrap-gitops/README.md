@@ -309,14 +309,23 @@ RolloutManager controller starts unconditionally; the Promoter
 `ControllerConfiguration` is read on every reconcile; ImageUpdater is detected
 at runtime and disabled when its API is absent; the GitopsService controller
 starts only on OpenShift. These are source-reading assumptions about the
-selected release, not observed behavior. The runtime gate stays with later
-authorized Dev AIO work: operator start with exactly these
+selected release, not observed behavior. The runtime gate originally stayed with
+later authorized Dev AIO work: operator start with exactly these
 CRDs, ArgoCD reconcile with Promoter disabled, ESO delivery of the pull secret
 (the region ESO identity needs its IAM grant first, future private Step 4), the
 `gitops-argocd-application-controller` service-account name, prune/ownership
-behavior and health.
+behavior and health. **Current status clarification:** disposable `linux/amd64`
+GKE `1.36.4` region and MC validation and the **GCP-1288** lifecycle rehearsal
+(adoption, isolated self-heal, fresh owner-attested org login, and mandatory
+retain-and-converge rollbacks: MC `19m 38.6s`, region `18m 42.33s` under the
+post-run accepted 30-minute rehearsal objective) are complete; see
+`docs/gitops-migration/gcp-1288/GCP-1288_LIFECYCLE_REHEARSAL.md` and
+`docs/gitops-migration/README.md`. That disposable proof does not establish
+persistent or global rollout, live Promoter promotion, fresh MC Route ordering
+(`GCP-1441`), tenant survival, notification delivery, GKE `1.35.8`/`arm64`
+parity, or vendor support (`GCP-1444`).
 
-Additional later Dev AIO acceptance checks:
+Additional pre-activation observation notes (where applicable per target):
 
 - Manager resources: before activation or promotion, observe the operator's
   startup and reconcile CPU and memory, CPU throttling, OOM kills and restarts
@@ -324,19 +333,24 @@ Additional later Dev AIO acceptance checks:
   is appropriate for the target. The budget is untuned and has no sizing
   guarantee; adjust through the reviewed values only after observation.
 - Interim controller RBAC: confirm the effective controller permissions on the
-  target. GCP-1285 closed with a reviewed controller policy for the real
-  clusters; the scoped bundle cannot bind it yet, and GCP-1433 tracks that and
-  the interim-parity removal.
+  target. GCP-1285 closed with a reviewed controller policy for the disposable
+  pair; **GCP-1433** now makes reviewed controller policies selectable via
+  `assemble.sh --scoped-rbac --controller-policy` (see
+  `tools/gitops-bootstrap/README.md`), while per-target policy approval,
+  interim-parity removal, and the open **GCP-1429** platform authority/register
+  position remain separate pre-activation gates (direct-grant narrowing retains
+  an indirect privileged ceiling and is not claimed as privilege isolation).
 - NetworkPolicy: verify the target cluster enforces NetworkPolicy, the effective
   policy set for the operator namespace, the manager's own-kubelet probe health
   and readiness, reconcile and API/DNS connectivity with the policy in place.
-- Operator RBAC: complete the pre-activation risk and permission review of the
-  operator ClusterRole (bind/escalate on RBAC resources) and assign an owner.
+- Operator RBAC: the platform privilege position and privileged-controller
+  register are tracked under **GCP-1429** (which recorded the B4 scoped
+  operator-manager identity decision; team agreement remains open).
 - The `argocds` CRD is about 912 KB (911,547 bytes as compact JSON). Whether
   Config Sync's server-side-apply managedFields leave headroom under the etcd
-  1.5 MiB object limit is **unproven**; confirm it on a real cluster before
-  relying on this bundle. No offline claim is made and no unsupported
-  workaround is applied preemptively.
+  1.5 MiB object limit is **unproven** for persistent targets; confirm it on a
+  target before relying on this bundle. No offline claim is made and no
+  unsupported workaround is applied preemptively.
 
 ## Seed and registry decisions
 
@@ -362,9 +376,12 @@ Additional later Dev AIO acceptance checks:
   writes such as CRDs and webhooks that the legacy controller performs. This is
   pinned-source evidence, not GKE runtime proof (details and file digests:
   `tools/gitops-bootstrap/chart-src/PROVENANCE.md`). **Exit criterion:** a
-  reviewed controller role that scoped mode can bind; GCP-1285 supplied that
-  policy for the real clusters and GCP-1433 tracks making it selectable here.
-  The grant is not redesigned on this branch.
+  reviewed controller role that scoped mode can bind; GCP-1285 validated that
+  pattern on a disposable pair, and **GCP-1433** implements
+  `--scoped-rbac --controller-policy` in `assemble.sh` to replace the
+  interim-parity role while keeping default vendor output byte-identical (target
+  policy review and GCP-1429 authority disposition remain separate activation
+  gates).
 - **Operator-namespace NetworkPolicy (ingress default-deny only).** One
   child-owned, prunable `operator-default-deny-ingress` NetworkPolicy selects all
   pods in the operator namespace with `policyTypes: [Ingress]` and no allow
@@ -386,9 +403,10 @@ Additional later Dev AIO acceptance checks:
   ServiceAccount's ClusterRole (unchanged from the CSV) has `bind`/`escalate` on
   wildcard `rbac.authorization.k8s.io` resources, so it is cluster-admin
   equivalent in practice. This exception is distinct from the application
-  controller grant: GCP-1285 covers that grant only. Owner and ticket for the
-  operator grant are unassigned pending a pre-activation risk and permission
-  review; no approval is claimed (see `PROVENANCE.md`).
+  controller grant: GCP-1285 covers that grant only. Platform privilege position
+  and the privileged-controller register are tracked under **GCP-1429** (which
+  recorded the B4 scoped operator-manager identity decision; team agreement
+  remains open, and no production approval is claimed; see `PROVENANCE.md`).
 - **Manager resources are an untuned initial budget.** The operator Deployment
   requests cpu `100m` / memory `256Mi` and is limited to cpu `1` / memory `1Gi`
   (the official CSV sets none). The numbers have no verified source and no

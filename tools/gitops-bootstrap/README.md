@@ -161,10 +161,11 @@ beside it: locally maintained, checksum-pinned chart archives (`pins.yaml`,
 `charts/`) authored from the official operator bundle, and the reviewed
 allowlist (`allowed-images.txt`). Their provenance, digests and the documented
 differences from the official bundle are in `chart-src/PROVENANCE.md`.
-`assemble.sh` composes the inactive MC/region bundles from this output (see
-`bootstrap-gitops/README.md`); no assembled bundle or shared-CRD artifact is
-committed, and its tests (`tests/run-step2-tests.sh`) assemble both types fresh
-and compare them with `tests/golden.sha256`. `.gitattributes` marks only the
+`assemble.sh` composes the inactive MC/region/global bundles from this output
+(see `bootstrap-gitops/README.md`); no assembled child bundle is committed
+(`bootstrap-gitops/parent-artifacts/shared-crds.yaml` is the sole committed
+parent shared-CRD artifact), and its tests (`tests/run-step2-tests.sh`) assemble
+both MC and region types fresh and compare them with `tests/golden.sha256`. `.gitattributes` marks only the
 chart archives (`charts/*.tgz`) as `linguist-generated`; the generated chart
 `rbac.yaml`, `values.yaml` and `allowed-images.txt` stay visible because they are
 review gates.
@@ -314,9 +315,10 @@ conditional, and excluded component images. `support.approval` stays
 `installation.approval` is approved only with a named approver and a stated
 scope; it is currently approved for this validation by Anand Singh (B2), with
 the trust decisions recorded (B3). Channel guidance is recorded in the matrix's
-`guidance` fields but changes no approval. The
-operator-wide CSV RBAC exception needs its own owner/risk review (B4) before
-activation.
+`guidance` fields but changes no approval. B4 decided the scoped
+operator-manager identity (`--scoped-rbac`); platform privilege position and
+privileged-controller register agreement remain tracked under **GCP-1429**
+(while GKE vendor support scope is deferred to **GCP-1444**).
 
 `verify-release.sh` is the single artifact verification entry point:
 
