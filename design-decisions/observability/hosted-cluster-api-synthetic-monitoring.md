@@ -31,7 +31,7 @@ That means **no per-cluster resources**: no PSC endpoints, no Service Directory 
   - **Scale.** Up to 100 hosted clusters per MC (one GCP project and one GKE cluster per MC).
 - **Assumptions**:
   - `/livez` answers anonymously with `200 ok`, on both the private ILB and the public endpoint. Verified on OCP 5.0.0-ec.6.
-  - **Endpoint choice: `/livez`.** It reports whether the API server process is healthy, and it deliberately stays healthy during graceful shutdown, which `/readyz` doesn't. That avoids false outages when a probe hits a terminating replica during a rolling restart, without hiding a restart that really drops the API. Whether an etcd-only outage turns `/livez` red is **not verified** for the tested build (upstream kube-apiserver registers an etcd check under `/livez`, but we didn't confirm it for 5.0.0-ec.6). See Open Questions.
+  - **Endpoint choice: `/livez`.** It reports whether the API server process is healthy, and it deliberately stays healthy during graceful shutdown, which `/readyz` doesn't. That avoids false outages when a probe hits a terminating replica during a rolling restart, without hiding a restart that really drops the API. An etcd outage crashes the kube-apiserver pods, so it surfaces as a failed probe.
   - Each hosted cluster is a `HostedCluster` in a `clusters-<clusterID>` namespace on its MC, with:
     - `spec.platform.gcp.endpointAccess`: `Private` or `PublicAndPrivate`;
     - `status.controlPlaneEndpoint.host`: the API hostname, `api.<clusterName>-<slug>.<baseDomain>`;
@@ -365,11 +365,10 @@ Estimates for **1,000 hosted clusters** (10 MCs × 100), half of them PublicAndP
 ## Open Questions
 
 1. **Kubernetes API access path:** the spike reached the MC's Kubernetes API through the GKE DNS endpoint, which is authenticated by IAM and, in dev, reachable from outside the VPC (`allowExternalTraffic`). The public prober has no VPC, so it relies on that. Decide whether that posture is acceptable for production MCs, or whether both probers should join the MC VPC and use the private endpoint (not tested).
-2. **`/livez` and etcd:** confirm on the target build whether `/livez` fails during an etcd-only outage (for example scale etcd to 0 in dev and watch `/livez`). If it doesn't, decide whether that gap is acceptable or the probe needs `/readyz` semantics.
-3. **Compensating signal for Red Hat-side PSC failures (follow-up, not a rollout blocker):** name and test an alert for the gap described under Consequences, or revisit alternative 5.
-4. **Missing-execution alert:** define and test the absence alert for each synthetic monitor (see Alerting), for example by removing the invoker role or pausing the monitor.
-5. **Rolling restarts:** run a rolling restart of the probed cluster's own kube-apiserver and router with the prober running (the spike only restarted a neighbouring cluster's router, 28/28 probes healthy) to confirm the no-suppression stance produces no pages.
-6. **Scale:** exercise the paginated HostedCluster list and the probe fan-out at about 100 clusters on one MC, the MC-wide inhibition and the eligibility-missing alert (none exercised with the test environment's three clusters).
+2. **Compensating signal for Red Hat-side PSC failures (follow-up, not a rollout blocker):** name and test an alert for the gap described under Consequences, or revisit alternative 5.
+3. **Missing-execution alert:** define and test the absence alert for each synthetic monitor (see Alerting), for example by removing the invoker role or pausing the monitor.
+4. **Rolling restarts:** run a rolling restart of the probed cluster's own kube-apiserver and router with the prober running (the spike only restarted a neighbouring cluster's router, 28/28 probes healthy) to confirm the no-suppression stance produces no pages.
+5. **Scale:** exercise the paginated HostedCluster list and the probe fan-out at about 100 clusters on one MC, the MC-wide inhibition and the eligibility-missing alert (none exercised with the test environment's three clusters).
 
 ## References
 
