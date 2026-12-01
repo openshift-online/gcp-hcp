@@ -63,6 +63,15 @@ must supply:
    installation may still own `argocd-cm` without an `ArgoCD` CR; in that case
    use a reviewed ConfigMap-only handoff copy. Fresh targets with neither object
    need no seed handoff; they still need the single-owner opt-in above.
+4. **Per-target Argo CD server ingress boundary.** Before the seed reconciles,
+   restrict ingress to `argocd-server` pods to the trusted IAP proxy path, or
+   validate the IAP assertion before requests reach Dex. `base/gitops-instance.yaml`
+   mirrors the existing `bootstrap/argocd/argocd-cm-patch.yaml` authproxy
+   connector, and the legacy `argocd-server-network-policy` admits all ingress.
+   A successful IAP login does not prove that direct in-cluster access is denied.
+   The pre-existing signed-IAP/direct-backend hardening criterion recorded in
+   [`docs/gitops-migration/gcp-1283/ARGOCD_IAP_VALIDATION.md`](../../docs/gitops-migration/gcp-1283/ARGOCD_IAP_VALIDATION.md)
+   remains open and is not resolved by this package.
 
 ## Operational Boundaries
 
@@ -83,6 +92,10 @@ must supply:
   modify or delete standalone `ControllerConfiguration` objects.
   `overlays/global-fresh/` protects existing schemas via `mutation: ignore` +
   `deletion: detach` and declares no `depends-on` edges targeting it.
+- **Namespace RBAC:** `base/operator.yaml` keeps `get/list/watch/patch/update` on
+  `namespaces` for tracking-label bookkeeping but removes `create`/`delete`.
+  `argocd-operator@a213c171036a` only reads namespace objects and updates tracking
+  labels; it never creates or deletes `Namespace` objects.
 - **Privileged Identity Disposition (`GCP-1429`):** Scoped operator RBAC removes
   unqualified `bind`/`escalate` in favor of a `resourceNames`-bounded `bind` on
   `gitops-hcp-controller-local` and `gitops-argocd-server` (ClusterRoles) and

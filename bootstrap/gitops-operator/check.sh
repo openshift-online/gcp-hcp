@@ -127,17 +127,28 @@ for d in active_docs:
         fail("active bootstrap unexpectedly emits argocds.argoproj.io CRD")
 
 # Helper: privileged role & binding check (GCP-1429).
+def is_privileged_rule(rule):
+    verbs = set(rule.get("verbs") or [])
+    groups = set(rule.get("apiGroups") or [])
+    resources = set(rule.get("resources") or [])
+    if "escalate" in verbs or "bind" in verbs:
+        return True
+    # A wildcard verb on RBAC roles/clusterroles includes bind and escalate.
+    # Kubernetes treats "*" as matching every API group and resource, so an
+    # explicit or wildcard target must be classified here. Read-only rules stay
+    # outside this classification.
+    return (
+        "*" in verbs
+        and bool(groups & {"rbac.authorization.k8s.io", "*"})
+        and bool(resources & {"roles", "clusterroles", "*"})
+    )
+
 def check_privileged_bindings(label, docs):
     priv_roles = {"cluster-admin"}
     for d in docs:
         if d.get("kind") in ("ClusterRole", "Role"):
             for r in d.get("rules") or []:
-                verbs = set(r.get("verbs") or [])
-                groups = set(r.get("apiGroups") or [])
-                resources = set(r.get("resources") or [])
-                if "escalate" in verbs or "bind" in verbs or (
-                    "*" in verbs and "*" in groups and "*" in resources
-                ):
+                if is_privileged_rule(r):
                     priv_roles.add((d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"]))
                     if d["kind"] == "ClusterRole":
                         priv_roles.add(d["metadata"]["name"])
@@ -257,12 +268,24 @@ for ov in ("mc-region", "global", "global-fresh"):
         promoter_write_verbs = {"create", "update", "patch", "delete", "deletecollection", "*"}
         cc_rules = []
         for r in mgr_cr.get("rules", []):
-            if "promoter.argoproj.io" in (r.get("apiGroups") or []):
-                bad_v = set(r.get("verbs") or []) & promoter_write_verbs
-                if bad_v:
-                    fail(f"{ov}: manager ClusterRole must not grant write verbs {sorted(bad_v)} on promoter.argoproj.io")
-                if any(res.startswith("controllerconfigurations") for res in (r.get("resources") or [])):
-                    cc_rules.append(r)
+            groups = set(r.get("apiGroups") or [])
+            resources = r.get("resources") or []
+            if not (groups & {"promoter.argoproj.io", "*"}):
+                continue
+            # Kubernetes treats a wildcard API group or resource as matching
+            # controllerconfigurations, so include those rules in both the
+            # write-verb check and the exact-shape comparison.
+            cc_resources = [
+                res for res in resources
+                if res == "controllerconfigurations" or res.startswith("controllerconfigurations/")
+            ]
+            if "*" not in resources and not cc_resources:
+                continue
+            bad_v = set(r.get("verbs") or []) & promoter_write_verbs
+            if bad_v:
+                fail(f"{ov}: manager ClusterRole must not grant write verbs {sorted(bad_v)} on controllerconfigurations")
+            if cc_resources:
+                cc_rules.append(r)
         expected_cc = [{
             "apiGroups": ["promoter.argoproj.io"],
             "resources": ["controllerconfigurations"],
@@ -270,6 +293,18 @@ for ov in ("mc-region", "global", "global-fresh"):
         }]
         if cc_rules != expected_cc:
             fail(f"{ov}: manager ClusterRole controllerconfigurations rule mismatch: {cc_rules}")
+
+        # The pinned operator only reads Namespace objects and updates tracking
+        # labels; it never creates or deletes them (argocd-operator@a213c171036a).
+        # Fail closed if the generated role regains cluster-wide namespace mutation.
+        for r in mgr_cr.get("rules", []):
+            groups = set(r.get("apiGroups") or [])
+            resources = set(r.get("resources") or [])
+            if not (groups & {"", "*"}) or not (resources & {"namespaces", "*"}):
+                continue
+            bad_v = set(r.get("verbs") or []) & {"create", "delete", "deletecollection", "*"}
+            if bad_v:
+                fail(f"{ov}: manager ClusterRole must not grant {sorted(bad_v)} on namespaces")
 
     # Namespaced bind Role in argocd must be restricted by exact component resourceNames.
     ns_bind = next((d for d in docs if d.get("kind") == "Role" and d["metadata"].get("namespace") == "argocd" and d["metadata"]["name"] == "openshift-gitops-operator-namespaced-bind"), None)
