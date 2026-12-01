@@ -55,12 +55,14 @@ must supply:
    appending them to `ArgoCD/argocd/gitops` `config.kubernetes.io/depends-on`.
 3. **Day-two single-owner opt-in** in `gcp-hcp-infra` `argocd-config`
    (`operator.scopedControllerRoles: true`, `operator.controllerPermissions.owner: bootstrap`).
-   Only a brownfield target with a competing owner for `ArgoCD/argocd/gitops` or
-   `ConfigMap/argocd/argocd-cm` also source-declares the handoff and release
-   stages using `bootstrap/components/argocd-config-{handoff,release}/`, in the
-   separate approved order in `docs/openshift-gitops-configuration-handoff.md`.
-   A fresh or Argo CD-only target has no competing seed owner, so those
-   components do not apply; it still needs the single-owner opt-in above.
+   Brownfield targets must source-declare the documented protect/release stages
+   for each existing competing owner before operator reconciliation, following
+   `docs/openshift-gitops-configuration-handoff.md`. The shipped handoff/release
+   components patch both the ArgoCD seed and `argocd-cm`, and the documented
+   selector check expects each to match exactly one seed. An OSS Argo CD
+   installation may still own `argocd-cm` without an `ArgoCD` CR; in that case
+   use a reviewed ConfigMap-only handoff copy. Fresh targets with neither object
+   need no seed handoff; they still need the single-owner opt-in above.
 
 ## Operational Boundaries
 
@@ -87,10 +89,10 @@ must supply:
   the five operator-managed component Roles in `argocd` for instance `gitops`.
   Because the manager runs with `WATCH_NAMESPACE=""`, cluster-wide Secret access
   remains — direct reduction is not full isolation. `gitops-argocd-server` also
-  preserves the pinned operator's `policyRuleForServer` cluster-wide
-  `get`/`patch`/`delete` on all resources, which backs supported Argo CD UI/CLI
-  actions on arbitrary managed kinds; narrowing it is an Argo CD functionality
-  and authority decision tracked under `GCP-1429`, not silently assumed here.
+  preserves the pinned operator's server-component rules, including
+  cluster-wide `get`/`patch`/`delete` on all resources. Replacing that set with
+  a finite list changes Argo CD server behavior and is a functionality and
+  authority decision tracked under `GCP-1429`, not silently assumed here.
   Privileged identities remain governed by `GCP-1429` and checked against
   `docs/privileged-controller-allowlist.yaml`.
 - **Durable Records (Unchanged):**
