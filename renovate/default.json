@@ -5,8 +5,9 @@
   "automerge": false,
   "addLabels": ["ok-to-test", "area/dependency"],
   "prConcurrentLimit": 10,
+  "semanticCommits": "enabled",
   "gomod": {
-    "postUpdateOptions": ["gomodTidy", "gomodUpdateImportPaths"],
+    "postUpdateOptions": ["gomodTidyAll", "gomodUpdateImportPaths"],
     "packageRules": [
       {
         "matchPackageNames": ["golang.org/x/**"],
@@ -14,9 +15,36 @@
         "groupSlug": "golang-org-x"
       },
       {
+        "matchPackageNames": [
+          "k8s.io/**",
+          "/^sigs\\.k8s\\.io/controller-runtime/",
+          "sigs.k8s.io/controller-tools"
+        ],
+        "groupName": "Kubernetes packages",
+        "groupSlug": "kubernetes"
+      },
+      {
+        "matchPackageNames": ["github.com/onsi/**"],
+        "groupName": "Onsi packages",
+        "groupSlug": "onsi"
+      },
+      {
         "matchManagers": ["gomod"],
         "matchUpdateTypes": ["major"],
         "enabled": false
+      },
+      {
+        "matchPackageNames": [
+          "github.com/openshift-online/kube-applier-gcp",
+          "github.com/openshift-online/kube-applier-gcp/**",
+          "github.com/openshift-online/gecko",
+          "github.com/openshift-online/gecko/**",
+          "github.com/openshift-online/gcp-hcp-ctl",
+          "github.com/openshift-online/gcp-hcp-ctl/**",
+          "github.com/openshift-online/socketcd",
+          "github.com/openshift-online/socketcd/**"
+        ],
+        "minimumReleaseAge": null
       }
     ]
   },
