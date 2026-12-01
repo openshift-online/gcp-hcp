@@ -214,8 +214,9 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
       unless max by (cluster_id) (present_over_time({"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global","path"="public"}[10m])))
       and max by (cluster_id) (present_over_time({"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global","path"="private"}[10m]))
     ```
-    It fires for 24h after an intentional PublicAndPrivate → Private change, which is acceptable for a ticket. Not yet tested: the 24h range and this expression.
+    **Limits:** this only detects the *recent loss* of previously observed coverage. A new PublicAndPrivate cluster whose public load balancer never enters discovery has no history and never fires it, and a public outage longer than 24h ages out of the window. No independent signal says which clusters should have a public endpoint today, so those cases are an accepted blind spot until one exists (for example if Gecko or HyperShift exposes the endpoint access mode as a metric). It also fires for 24h after an intentional PublicAndPrivate → Private change, which is acceptable for a ticket. Not yet tested: the 24h range and this expression.
 * **Prober unhealthy (page):** the synthetic monitor's own `uptime_check/check_passed` is failing (discovery or metric write).
+* **Monitor not running (page), one per monitor:** no `uptime_check/check_passed` result at all for 5 minutes (about five missed 60s runs), using a metric-absence condition scoped to that monitor's check ID. This is separate from a reported failure: if the function, its invoker permission, the schedule or the monitor itself breaks, no result arrives, `api_up` stops, and the per-cluster and MC-wide alerts have nothing to evaluate. Use the monitor's executions rather than `api_up` as the heartbeat, because the public prober legitimately writes no `api_up` when an MC has no PublicAndPrivate clusters. Not yet tested: absence behaviour for synthetic monitors, for example by removing the invoker role or pausing the monitor.
 * **No rolling-restart suppression:** nothing suppresses alerts during restarts of the kube-apiserver, router or private router. A restart that is truly zero downtime never fails two consecutive probes, so it doesn't page; one that drops the API for more than about a minute does, which is the signal we want. Not yet tested: a rolling restart of the probed cluster's own kube-apiserver and router with the prober running (the spike only restarted a neighbouring cluster's router, 28/28 probes healthy). Run that before relying on this.
 * **Paging behaviour:** Cloud Monitoring opens one incident per (`_id`, `path`) label set, which maps to one PagerDuty incident per cluster and path. A PublicAndPrivate cluster fully down opens two. MC-wide inhibition is the fan-out control for the diagnose agent.
 * **Alert latency ≈ 4–5.5 min:**
@@ -290,7 +291,7 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
 
 ### Negative
 
-* **Red Hat-side PSC data-path failures are not detected synthetically:** service attachment, PSC NAT, or firewall rules between them and the ILB. That is the path customer worker nodes use. The PSC producer metrics don't reveal such failures either (tested). No alert in this design detects it, and no compensating signal has been tested. Before accepting the gap, the team must either name and test one (for example konnectivity or worker-node connectivity, which sits on the customer side and wouldn't alert Red Hat today) or choose alternative 5, which closes it for ~$7.30 per cluster per month. The question is whether the promised signal is "API reachable behind the ILB" or also includes the Red Hat-owned PSC path.
+* **Red Hat-side PSC data-path failures are not detected synthetically:** service attachment, PSC NAT, or firewall rules between them and the ILB. That is the path customer worker nodes use. The PSC producer metrics don't reveal such failures either (tested). **Scope of the guarantee:** `api_up` on the private path means "the kube-apiserver is reachable through the private load balancer from inside the MC's region". It does not mean customer-side reachability over PSC. We accept this gap as part of choosing load balancer direct, and no alert in this design detects it. A compensating signal (for example konnectivity or worker-node connectivity) is tracked as a follow-up in Open Questions, not as a rollout requirement. Teams that need PSC-path coverage should choose alternative 5, which closes it for ~$7.30 per cluster per month.
 * Probes come from a single location, the MC's region. A regional Google Cloud problem could look like an outage. This is accepted for simplicity; the MC-wide alert and prober-health alert help distinguish the two.
 * Alert latency is about 4–5.5 minutes, roughly 1–2 minutes slower than uptime checks, partly because `/livez` stays healthy during graceful shutdown.
 * We own prober code (discovery, TLS verification, metric writes), with its tests, releases and on-call runbook.
@@ -359,14 +360,15 @@ Estimates for **1,000 hosted clusters** (10 MCs × 100), half of them PublicAndP
 
 * **Prober runtime and packaging (2026-11-13):** synthetic monitors only support 2nd gen Cloud Run functions on the Node.js runtime, created from source (Google docs: the runtime "is restricted to" Node.js). We follow Google's generic "Custom synthetic monitor" template in Node.js, rather than a Go/Konflux image behind Cloud Scheduler, to stay on Google's purpose-built synthetic monitoring service.
 * **Public discovery (2026-11-13):** verified end to end with the implementation prober: EXTERNAL `*/router` forwarding rules, hostname from the public LB's certificate, probe via public DNS.
-* **PSC endpoints vs. load balancer direct (2026-11-13):** load balancer direct is chosen. Red Hat-side PSC data-path failures are an accepted, documented gap (see Negative).
+* **PSC endpoints vs. load balancer direct (2026-11-13):** load balancer direct is chosen. Red Hat-side PSC data-path failures are an accepted gap, and the private-path guarantee is scoped to reachability through the private load balancer (see Negative).
 
 ## Open Questions
 
 1. **Multiple base domains per region/MC:** hostnames are learned from each cluster's certificate, and the prober accepts a list (`BASE_DOMAINS`). The open part is where Terraform gets that list for each MC.
 2. **GMP allowlist:** the current export allowlist entry `hypershift_cluster_waiting_initial_avaibility_duration_seconds` is misspelled (HyperShift emits `…availability…`), so the metric is not exported today. Fix it, and add `hypershift_cluster_deleting_duration_seconds`, so `hcp:cluster:probe_suppressed` can suppress creating and deleting clusters.
 3. **`/livez` and etcd:** confirm on the target build whether `/livez` fails during an etcd-only outage (for example scale etcd to 0 in dev and watch `/livez`). If it doesn't, decide whether that gap is acceptable or the probe needs `/readyz` semantics.
-4. **Compensating signal for Red Hat-side PSC failures:** name and test an alert for the gap described under Consequences, or choose alternative 5.
+4. **Compensating signal for Red Hat-side PSC failures (follow-up, not a rollout blocker):** name and test an alert for the gap described under Consequences, or revisit alternative 5.
+5. **Missing-execution alert:** define and test the absence alert for each synthetic monitor (see Alerting).
 
 ## References
 
