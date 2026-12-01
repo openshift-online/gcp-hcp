@@ -146,15 +146,24 @@ NS-delegation precedent in
 `hypershift/control-plane-operator/controllers/hostedcontrolplane/aws_ingress_dns.go`
 `reconcileDNSEndpoint`, lines 251–290) with
 `console.<cluster-domain>` **CNAME → a name covered by the customer-zone
-`*.apps` wildcard** (for example the default console route host
-`console-openshift-console.apps.<domain>`, or a fixed label such as
-`console.apps.<domain>` — both resolve through wildcard matching). The CNAME
+`*.apps` wildcard** — in the production zone shape that wildcard is
+`*.apps.in.<cluster-domain>`
+(`design-decisions/networking/customer-dns-zone-management.md`), so for
+example the default console route host
+`console-openshift-console.apps.in.<cluster-domain>`, or a fixed label such
+as `console.apps.in.<cluster-domain>` — both resolve through wildcard
+matching). The CNAME
 target is deterministic from the cluster name and domain, so the record can be
 created upfront at provisioning and is static for the life of the worker-side
 deployment: the guest ingress operator's `*.apps` wildcard record tracks the
 router load balancer, and the CNAME follows it. No component needs to discover
-or watch the load balancer address, and the record is simply re-pointed at the
-control-plane LB when GCP-1352 lands. External-dns materializes the record in
+or watch the load balancer address. At the GCP-1352 migration the record
+moves through a sequenced handoff, not an in-place edit: the DNSEndpoint is
+deleted first, so external-dns removes the CNAME and its TXT ownership
+record, and only then does the control-plane Route (external-dns's
+`openshift-route` source) publish the A record for the same name. A DNS name
+cannot carry a CNAME alongside other record types, so exactly one source owns
+`console.<cluster-domain>` at any time. External-dns materializes the record in
 the regional zone via its `crd` source (CNAME is in its managed record types).
 The natural owner is gecko, which already applies the
 `external-api-cert` Certificate in the HCP namespace and sets
@@ -196,12 +205,19 @@ zone is reconciled opt-in by the PSC controller,
   `reconcileIngressDefaultCertSync`). GCP-314 owns making this a Let's Encrypt
   wildcard; either way the default console hostname needs no new cert flow.
 - **Migration-stable hostname**: not covered by the `*.apps` wildcard, so it
-  needs its own flow — but not a new issuance flow. The Let's Encrypt wildcard
-  `*.<cluster-domain>` already issued for the API server
+  needs its own flow — but not a new issuance flow. The recommended shape is a
+  **dedicated `console.<cluster-domain>` certificate**: one more Certificate
+  CR under the existing `public-issuer` flow, no shared key material. The
+  Let's Encrypt wildcard `*.<cluster-domain>` already issued for the API
+  server
   (`experiments/gcp-1202-console-control-plane/manifests/hostedcluster/certificate.yaml`,
-  the `external-api-cert` pattern) covers `console.<cluster-domain>`, and
-  GCP-1202 proved it serving the console. What is new is the delivery path: the
-  wildcard secret must reach the guest `openshift-config` namespace as a
+  the `external-api-cert` pattern) also covers `console.<cluster-domain>`,
+  and GCP-1202 proved it serving the console — but its private key also backs
+  `api.`/`oauth.`, and delivering it into guest `openshift-config` would hand
+  that key to guest cluster-admins, a new trust boundary (see Security).
+  Reusing it is therefore a trade-off, not the recommendation. What is new
+  either way is the delivery path: the certificate secret must reach the guest
+  `openshift-config` namespace as a
   `componentRoutes` `servingCertKeyPairSecret`. No generic sync mechanism
   exists today; both candidate delivery designs extend the proven
   ingress-default-certificate sync chain (HO → control-plane namespace →
@@ -255,8 +271,9 @@ Supported mechanisms, strongest first:
    because the GCP-1352 migration changes the console URL and the OIDC redirect
    URI for every existing cluster.
 2. **Migration-stable hostname `console.<cluster-domain>`** (chosen): component
-   routes + wildcard reuse + one static DNSEndpoint (CNAME to the apps
-   wildcard, applied at provisioning) and one new secret sync.
+   routes + a console certificate (dedicated, or wildcard reuse under the
+   documented key-exposure trade-off) + one static DNSEndpoint (CNAME to the
+   apps wildcard, applied at provisioning) and one new secret sync.
 3. **Defer the choice** (ship the default hostname, do not freeze the redirect
    URI yet): keeps options open but blocks the day-2 external OIDC contract and
    embeds a known-breaking change into private preview.
@@ -273,9 +290,10 @@ Supported mechanisms, strongest first:
   frozen contract. The stable hostname costs one static DNSEndpoint (a CNAME
   to a deterministic name, no reconciler) and one cert-secret sync — both with
   in-tree precedents — and every piece of it
-  (hostname, zone, wildcard certificate, componentRoutes configuration)
+  (hostname, zone, certificate name)
   survives the GCP-1352 migration unchanged, where only the DNS record target
-  moves.
+  moves; the certificate delivery path and the componentRoutes configuration
+  are rebuilt behind the same customer-visible surface.
 * **Evidence**: GCP-1202 proved `console.<cluster-domain>` end to end on the
   control-plane side, including the wildcard certificate covering
   `api.`/`oauth.`/`console.` and external-dns publishing the record in the
@@ -298,22 +316,34 @@ Supported mechanisms, strongest first:
   can be frozen now with this value.
 * Private-preview customers register their IdP client once; no re-registration,
   no broken bookmarks, no support burden at migration time.
-* The hostname, DNS zone, wildcard certificate and componentRoutes
-  configuration are all shared with the control-plane-side console (GCP-1202
-  artifacts), so the migration only re-points a DNS record.
+* The hostname, DNS zone and certificate are all shared with the
+  control-plane-side console (GCP-1202 artifacts), so the customer-visible
+  surface is unchanged by the GCP-1352 migration: only the DNS record target
+  moves, via the sequenced handoff above. The migration itself still requires
+  the console-operator port to the control plane, scoped in
+  `experiments/gcp-1202-console-control-plane/operator-migration.md`; that
+  work is a prerequisite, not a customer-visible change.
 * The default console route is still created and reserved (componentRoutes
   keeps it, redirecting to the custom host), so nothing that expects the default
   hostname breaks.
 * ROSA-HCP parity: the same day-2 customization surface (`componentRoutes`)
-  exists on both services.
+  exists on both services. Migration caveat: `componentRoutes` is a
+  worker-side mechanism; the control-plane-side console replaces it with
+  pod-level TLS, and its SNI-passthrough router cannot terminate a custom
+  certificate — the certificate must reach the console pod and the bridge must
+  select it by SNI, which GCP-1202 marks as needing new work (findings.md,
+  "Custom domain" row). The hostname and DNS record survive the migration;
+  the certificate delivery path is rebuilt.
 
 ### Negative
 
 * One new control-plane code path on a temporary deployment: the sync of the
-  `*.<cluster-domain>` wildcard secret into guest `openshift-config` — a
+  console certificate secret into guest `openshift-config` — a
   small extension of the existing ingress default-cert sync chain (see Open
   Questions). (The DNS record needs no reconciler — see below.) The cert sync
-  and the componentRoutes configuration survive the GCP-1352 migration.
+  survives the GCP-1352 migration in purpose (the certificate still reaches
+  the serving component), though its destination changes with the
+  componentRoutes rebuild noted above.
 * The console record in the regional zone resolves through the customer-zone
   `*.apps` wildcard, coupling a Red Hat-zone record to customer-plane
   infrastructure during private preview; the record is re-pointed at
@@ -325,11 +355,15 @@ Supported mechanisms, strongest first:
   entirely, so the public regional-zone CNAME does not resolve to the private
   `*.apps` record inside the customer VPC. From that date the chain resolves
   by design (see Open Questions). Sequencing private-cluster console support
-  after January 5, 2027 avoids extra machinery; GCP-1202's `-private` Route
-  pattern is the fallback if it must ship earlier.
+  after January 5, 2027, avoids extra machinery; an earlier ship needs its own
+  design — GCP-1202's `-private` Route cannot be reused as-is, because its
+  backends point at the console Service in the HostedControlPlane namespace,
+  which does not exist in the worker-side deployment (porting it means a Route
+  over a passthrough Service aimed at the guest routers).
 * The console route's certificate no longer rides the GCP-314 `*.apps` wildcard
-  story; the `*.<cluster-domain>` wildcard must be treated as a serving
-  dependency of the console (it already is for the API server and OAuth).
+  story; a console-specific certificate (or the `*.<cluster-domain>` wildcard,
+  if the key-exposure trade-off below is accepted) becomes a serving
+  dependency of the console.
 
 ## Cross-Cutting Concerns
 
@@ -356,8 +390,12 @@ Supported mechanisms, strongest first:
   existing DNS-01 solver. The guest router serves TLS with a public CA cert
   instead of the platform wildcard for `*.apps`, which is a customer-visible
   improvement.
-* The wildcard `*.<cluster-domain>` already backs `api.`/`oauth.`; widening its
-  serving set to the console does not change its exposure.
+* Do not ship the `api.`/`oauth.` wildcard private key into the guest: a secret
+  in guest `openshift-config` is readable by guest cluster-admins, and
+  possession of that key would allow impersonating the API server and OAuth
+  endpoints if traffic can be redirected. The dedicated console certificate
+  avoids this trust-boundary crossing entirely; reusing the shared wildcard
+  must be an explicit, accepted risk decision if chosen.
 
 ### Performance:
 
@@ -390,14 +428,21 @@ Supported mechanisms, strongest first:
    DNS follows CNAME chains between public and private zones: each hop applies
    the complete VPC name resolution order, so the public CNAME will resolve
    against the private `*.apps` record (internal LB) with no extra machinery
-   ([Cloud DNS announcement, Oct 27, 2026](https://cloud.google.com/release-notes#October_27_2026);
+   ([Cloud DNS CNAME chasing](https://docs.cloud.google.com/dns/docs/cnamechasing);
+   [Cloud DNS release notes](https://docs.cloud.google.com/dns/docs/release-notes);
    [VPC name resolution order](https://docs.cloud.google.com/dns/docs/vpc-name-res-order)).
    Actions: sequence private-cluster console support after that date, set
    matching TTLs across the CNAME chain (Google's stated best practice), and
    note that the customer VPC's resolution order applies at the hop — a
    customer-managed response policy or forwarding zone takes precedence at the
-   `*.apps` name. GCP-1202's `-private` Route pattern remains the fallback for
-   an earlier ship.
+   `*.apps` name. Resolution further requires the customer VPC to use Cloud
+   DNS name resolution: an outbound server policy with public-only
+   alternative name servers forwards the query away and bypasses private-zone
+   lookup entirely, so such customers need forwarding to a resolver with
+   private-zone access, and the private customer zone must be authorized for
+   the VPC. An earlier ship needs its own private-record design; GCP-1202's
+   `-private` Route is not directly portable, because its backends point at
+   the control-plane-side console Service, not the guest router.
 2. **Downloads route**: apply the same componentRoutes treatment to
    `downloads-<cluster>` for consistency (ROSA HCP customizes both).
 3. **Cert secret sync — investigated (GCP-1540 sub-spike)**: no generic
@@ -429,7 +474,9 @@ Supported mechanisms, strongest first:
    certificate and the custom-hostname route, so the certificate must carry
    both `*.apps.<domain>` and `console.<cluster-domain>` SANs — coupling the
    GCP-314 apps-wildcard certificate story to the console-hostname story
-   (single issuance, single renewal, shared blast radius).
+   (single issuance, single renewal, shared blast radius), and the shared
+   private key then backs every apps-domain route as well as the console
+   hostname — a dedicated console certificate is only expressible under (b).
 
    **(b) Duplicate the chain with a sibling field.** A new purpose-built
    reference next to `defaultCertificate` (e.g.
@@ -469,6 +516,7 @@ Supported mechanisms, strongest first:
   [ROSA HCP custom console route](https://cloud.redhat.com/experts/rosa/rosa-hcp-custom-console-route/),
   [OCP Ingress config API](https://docs.redhat.com/en/documentation/openshift_container_platform/4.19/html/config_apis/ingress-config-openshift-io-v1),
   [OCP Console operator API](https://docs.redhat.com/en/documentation/openshift_container_platform/4.19/html/operator_apis/console-operator-openshift-io-v1),
-  [Cloud DNS CNAME chasing change (Jan 5, 2027)](https://cloud.google.com/release-notes#October_27_2026),
+  [Cloud DNS CNAME chasing](https://docs.cloud.google.com/dns/docs/cnamechasing),
+  [Cloud DNS release notes](https://docs.cloud.google.com/dns/docs/release-notes),
   [Cloud DNS VPC name resolution order](https://docs.cloud.google.com/dns/docs/vpc-name-res-order)
 - Template: [Design Decision Template](../TEMPLATE.md)
