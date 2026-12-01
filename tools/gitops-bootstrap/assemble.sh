@@ -170,8 +170,18 @@ for r in "${RESERVED_NAMES[@]}"; do
   [[ "$INSTANCE_NAME" != "$r" ]] || die "--instance-name '$INSTANCE_NAME' collides with a parent/day-two identity (the operator's ${INSTANCE_NAME}-cluster Secret would collide with the ESO argocd-cluster Secret)"
   [[ "$REGISTRY_STORE_NAME" != "$r" && "$PULL_SECRET_NAME" != "$r" ]] || die "child registry identity collides with a parent/day-two identity: $r"
 done
-[[ "$INSTANCE_NAMESPACE" != "kube-system" && "$NAMESPACE" != "kube-system" && "$NAMESPACE" != "argocd" ]] \
-  || die "operator namespace must not be argocd or kube-system"
+# The bundle declares the operator Namespace and an ingress-deny NetworkPolicy
+# selecting every pod in it. Sharing a built-in namespace would claim that
+# namespace and cut ingress to unrelated workloads, so only a dedicated
+# namespace is accepted for either role.
+BUILTIN_NAMESPACES=(default kube-system kube-public kube-node-lease)
+for n in "$NAMESPACE" "$INSTANCE_NAMESPACE"; do
+  for r in "${BUILTIN_NAMESPACES[@]}"; do
+    [[ "$n" != "$r" ]] \
+      || die "namespace '$n' is a shared built-in namespace; use a dedicated operator/instance namespace"
+  done
+done
+[[ "$NAMESPACE" != "argocd" ]] || die "operator namespace must not be argocd (parent-owned)"
 if [[ "$TYPE" == "global" ]]; then
   # The standalone upstream Promoter v0.49 owns promoter-system, its CRs, its
   # credentials and its aggregated API. The operator bundle must never place an
@@ -204,6 +214,12 @@ PREREQ_IDS=""
 POLICY_JSON=""
 POLICY_DIGEST=""
 POLICY_SOURCE=""
+
+# Private work area. A reviewed policy artifact is copied here once and both
+# parsed and hashed from that snapshot, so a concurrent edit cannot make the
+# emitted rules disagree with the recorded digest.
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gcp-1280-assemble.XXXXXX")"
+trap 'rm -rf "$WORK_DIR"' EXIT
 
 # validate_controller_policy <file>: fail closed on anything the review did not
 # cover. Every message starts with "controller policy:" so the offline suite can
@@ -271,14 +287,21 @@ validate_controller_policy() {
   # Every rule the caller supplies must be explicit. Wildcards belong only to
   # the bundle's own pinned cache-read constant.
   jq -e '
+    def string_list: type == "array" and all(.[]; type == "string");
     def bad: ((has("nonResourceURLs"))
-              or (([(.apiGroups // []), (.resources // []), (.verbs // []),
-                    (.resourceNames // [])] | add // []) | map(tostring) | any(contains("*")))
+              or (((keys_unsorted - ["apiGroups","resources","verbs","resourceNames"]) | length) > 0)
+              or ((.apiGroups | string_list) | not)
+              or (((.apiGroups // []) | length) == 0)
+              or ((.resources | string_list) | not)
               or (((.resources // []) | length) == 0)
-              or (((.verbs // []) | length) == 0));
+              or ((.verbs | string_list) | not)
+              or (((.verbs // []) | length) == 0)
+              or ((has("resourceNames")) and ((.resourceNames | string_list) | not))
+              or (([(.apiGroups // []), (.resources // []), (.verbs // []),
+                    (.resourceNames // [])] | add // []) | map(tostring) | any(contains("*"))));
     [ .localRules[], .clusterRules[], (.namespacePrerequisites // [])[].rules[] ]
     | map(select(bad)) | length == 0' <<<"$json" >/dev/null \
-    || die "controller policy: a rule carries a wildcard, no resources, no verbs, or a nonResourceURLs entry"
+    || die "controller policy: a rule carries a wildcard, an invalid or missing apiGroups/resources/verbs field, no resources, no verbs, or a nonResourceURLs entry"
 
   jq -e '
     def named_rbac: ((.apiGroups // []) == ["rbac.authorization.k8s.io"])
@@ -306,7 +329,8 @@ validate_controller_policy() {
     jq -e '(.namespacePrerequisites | type == "array")
            and ([ .namespacePrerequisites[] | has("namespace") and has("rules")
                   and (.rules | type == "array" and length > 0) ] | all)
-           and ([ .namespacePrerequisites[] | (.lifecycle // "ensure") | . == "ensure" or . == "existing" ] | all)
+           and ([ .namespacePrerequisites[]
+                  | (has("lifecycle") | not) or .lifecycle == "ensure" or .lifecycle == "existing" ] | all)
            and (([ .namespacePrerequisites[].namespace ] | length)
                 == ([ .namespacePrerequisites[].namespace ] | unique | length))' <<<"$json" >/dev/null \
       || die "controller policy: namespacePrerequisites must be a unique, non-empty list of {namespace, lifecycle?, rules}"
@@ -367,7 +391,12 @@ prereq_identity_ids() {
 if [[ "$SCOPED_RBAC" == "true" ]]; then
   if [[ -n "$CONTROLLER_POLICY_FILE" ]]; then
     CONTROLLER_POLICY="true"
-    validate_controller_policy "$CONTROLLER_POLICY_FILE"
+    [[ -f "$CONTROLLER_POLICY_FILE" ]] || die "controller policy not found: $CONTROLLER_POLICY_FILE"
+    # Parse and hash the same private snapshot (see WORK_DIR above).
+    CONTROLLER_POLICY_SNAPSHOT="$WORK_DIR/controller-policy.yaml"
+    cp -- "$CONTROLLER_POLICY_FILE" "$CONTROLLER_POLICY_SNAPSHOT" \
+      || die "controller policy could not be read: $CONTROLLER_POLICY_FILE"
+    validate_controller_policy "$CONTROLLER_POLICY_SNAPSHOT"
     CONTROLLER_CLUSTER_ROLE="$LOCAL_ROLE_NAME"
   else
     [[ -z "$CONTROLLER_CLUSTER_ROLE" || "$CONTROLLER_CLUSTER_ROLE" == "$SCOPED_CONTROLLER_ROLE" ]] \
@@ -394,9 +423,6 @@ fi
 [[ -f "$PINS_FILE" ]] || die "pins file not found: $PINS_FILE"
 [[ -f "$ALLOWLIST_FILE" ]] || die "image allowlist not found: $ALLOWLIST_FILE"
 [[ -d "$TEMPLATE_DIR" ]] || die "template directory not found: $TEMPLATE_DIR"
-
-WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gcp-1280-assemble.XXXXXX")"
-trap 'rm -rf "$WORK_DIR"' EXIT
 
 declare -a SCOPED_ARGS=()
 if [[ "$SCOPED_RBAC" == "true" ]]; then
@@ -857,6 +883,17 @@ expected_lifecycle="$(
 printf '%s' "$PREVIEW_JSON" > "$WORK_DIR/.graph.json"
 python3 -I "$SCRIPT_DIR/check-depends-on.py" "$WORK_DIR/.graph.json" || die "invalid depends-on graph"
 rm -f "$WORK_DIR/.graph.json"
+
+# The generic graph check above only proves that the remaining edges are valid.
+# A template override that drops the seed's edge to its prerequisites would
+# still leave a non-empty acyclic graph, so pin the seed to the exact reviewed
+# set as well.
+jq -e --arg expected "$INSTANCE_DEPENDS_ON" '
+  [ .[] | select(.kind == "ArgoCD") ]
+  | length == 1
+    and .[0].metadata.annotations["config.kubernetes.io/depends-on"] == $expected' \
+  <<<"$PREVIEW_JSON" >/dev/null \
+  || die "the ArgoCD seed must depend on exactly the reviewed set: $INSTANCE_DEPENDS_ON"
 
 # Every seed setting is exactly the reviewed one (also checked against the
 # CRD schema by the test suite).

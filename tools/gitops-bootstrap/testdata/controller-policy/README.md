@@ -45,11 +45,12 @@ them. Do not point a real assembly at them outside the test suite.
 `namespacePrerequisites` entries are rendered into the child bundle, not into a
 side file:
 
-- `lifecycle: ensure` (default) declares the Namespace with
-  `deletion: detach`, and the Role depends on `/Namespace/<ns>`.
+- Omitting `lifecycle` behaves as `lifecycle: ensure`, which declares the
+  Namespace with `deletion: detach`; the Role depends on `/Namespace/<ns>`.
 - `lifecycle: existing` declares nothing for the namespace; use it only for
   namespaces that are always present or owned by the platform. These fixtures
-  mark `default` and `kube-system` that way.
+  mark `default` and `kube-system` that way. A present key must be exactly
+  `ensure` or `existing`; an explicit `false` is rejected, not defaulted.
 
 The ArgoCD seed depends on every prerequisite RoleBinding, so the order is
 namespaces -> finite grants -> seed -> first workload sync.

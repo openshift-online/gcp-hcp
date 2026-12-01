@@ -469,9 +469,17 @@ for path in manifest_paths:
         and any(privileged(r) for r in (d.get("rules") or []))
     }
     for d in docs:
-        if d.get("kind") != "ClusterRoleBinding":
+        kind = d.get("kind")
+        role_ref = d.get("roleRef") or {}
+        if kind == "ClusterRoleBinding":
+            pass
+        elif kind == "RoleBinding" and role_ref.get("kind") == "ClusterRole":
+            # A RoleBinding to a privileged ClusterRole grants that role's
+            # rules inside one namespace, so its subjects are privileged too.
+            pass
+        else:
             continue
-        ref = (d.get("roleRef") or {}).get("name")
+        ref = role_ref.get("name")
         if ref not in roles and ref != "cluster-admin":
             continue
         for subject in d.get("subjects") or []:

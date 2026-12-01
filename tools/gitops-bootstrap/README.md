@@ -366,8 +366,9 @@ handling, CRD-chart contamination with a non-CRD object, floating/malformed
 manager and operand image rejection, unresolved `valueFrom` image env
 rejection, the mandatory (non-bypassable, non-empty) image allowlist,
 unsupported object kind rejection, a missing/inconsistent ServiceAccount, an
-over-length namespace, no overwrite of an existing output directory, and the
-absence of any credential-bearing object.
+over-length namespace, a shared built-in namespace (`default`, `kube-system`,
+`kube-public`, `kube-node-lease`), no overwrite of an existing output directory,
+and the absence of any credential-bearing object.
 
 Image-reference grammar coverage (exercised in both an `--allowed-image`
 entry and a rendered value, not just the regex in isolation): a bare
@@ -428,10 +429,12 @@ The artifact is plain YAML, never applied to a cluster. It declares `target`,
 and fails closed, before writing anything, on: an unknown or missing key, a
 target that does not match `--type`, a role or subject name that is not derived
 from `--instance-name`, a name that shadows an operator-generated or parent
-identity, any wildcard or `nonResourceURLs` rule, `bind`/`escalate` outside named
-RBAC roles, duplicate rules, `clusterRules` that bind namespaced roles, an
-unknown namespace lifecycle, and a prerequisite in the instance or operator
-namespace.
+identity, any wildcard or `nonResourceURLs` rule, a rule with a missing or empty
+`apiGroups`/`resources`/`verbs` string list or an unknown field, `bind`/`escalate`
+outside named RBAC roles, duplicate rules, `clusterRules` that bind namespaced
+roles, a namespace `lifecycle` other than an omitted value, `ensure` or
+`existing` (including explicit `false`), and a prerequisite in the instance or
+operator namespace.
 
 What that mode renders, and why it is two ClusterRoles:
 

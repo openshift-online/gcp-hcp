@@ -280,6 +280,10 @@ expect_fail "operator namespace equal to the instance namespace is rejected" "mu
   "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --namespace argocd --output-dir "$T/rej5"
 expect_fail "operator namespace argocd is rejected (parent-owned)" "must differ|must not be argocd" \
   "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --namespace argocd --instance-namespace other --output-dir "$T/rej6"
+expect_fail "operator namespace 'default' is rejected as a shared built-in namespace" "shared built-in namespace" \
+  "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --namespace default --output-dir "$T/rej8"
+expect_fail "instance namespace 'kube-system' is rejected as a shared built-in namespace" "shared built-in namespace" \
+  "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --instance-namespace kube-system --output-dir "$T/rej9"
 for badp in Synthetic-Project short 1synthetic-project synthetic-project- "synthetic_project"; do
   expect_fail "global project id '$badp' is rejected" "not a valid GCP project ID" \
     "$TOOL/assemble.sh" --type mc --global-project-id "$badp" --output-dir "$T/rej7"
@@ -557,6 +561,9 @@ tamper_policy pol-no-provenance 'del(.provenance.valuesPath)'
 tamper_policy pol-instance-ns '.namespacePrerequisites[0].namespace = "argocd"'
 tamper_policy pol-duplicate-ns '.namespacePrerequisites[1].namespace = .namespacePrerequisites[0].namespace'
 tamper_policy pol-bad-lifecycle '.namespacePrerequisites[0].lifecycle = "adopt"'
+tamper_policy pol-lifecycle-false '.namespacePrerequisites[0].lifecycle = false'
+tamper_policy pol-no-apigroups '.localRules[0] |= del(.apiGroups)'
+tamper_policy pol-unknown-rule-field '.localRules[0].apiGroup = ["typo"]'
 expect_fail "policy wildcard is rejected" "controller policy: a rule carries a wildcard" \
   "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --output-dir "$T/pol-o1" --scoped-rbac --controller-policy "$T/pol-wildcard.yaml"
 expect_fail "policy nonResourceURLs is rejected" "controller policy: a rule carries a wildcard" \
@@ -587,6 +594,12 @@ expect_fail "duplicate prerequisite namespaces are rejected" "unique, non-empty 
   "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --output-dir "$T/pol-o14" --scoped-rbac --controller-policy "$T/pol-duplicate-ns.yaml"
 expect_fail "an unknown namespace lifecycle is rejected" "unique, non-empty list" \
   "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --output-dir "$T/pol-o15" --scoped-rbac --controller-policy "$T/pol-bad-lifecycle.yaml"
+expect_fail "an explicit lifecycle: false is rejected (it is not coerced to ensure)" "unique, non-empty list" \
+  "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --output-dir "$T/pol-o19" --scoped-rbac --controller-policy "$T/pol-lifecycle-false.yaml"
+expect_fail "a rule without apiGroups is rejected" "invalid or missing apiGroups" \
+  "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --output-dir "$T/pol-o20" --scoped-rbac --controller-policy "$T/pol-no-apigroups.yaml"
+expect_fail "a rule with an unknown field is rejected" "invalid or missing apiGroups" \
+  "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --output-dir "$T/pol-o21" --scoped-rbac --controller-policy "$T/pol-unknown-rule-field.yaml"
 expect_fail "an explicit --controller-cluster-role must match the artifact name" "must be gitops-hcp-controller-local" \
   "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --output-dir "$T/pol-o16" --scoped-rbac --controller-policy "$POLICY_MC" --controller-cluster-role other-controller
 expect_fail "--controller-policy without --scoped-rbac is rejected" "requires --scoped-rbac" \
@@ -938,6 +951,11 @@ sed -i.bak '/depends-on/d' "$T/tpl-nodeps/registry.yaml.tmpl" "$T/tpl-nodeps/git
 expect_fail "assembler rejects a bundle with zero depends-on edges" "invalid depends-on graph" \
   "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --template-dir "$T/tpl-nodeps" --output-dir "$T/tpl-nodeps-out"
 check "no output was published for the zero-edge template" test ! -e "$T/tpl-nodeps-out"
+copy_templates "$T/tpl-seed-nodeps"
+sed -i.bak '/config.kubernetes.io\/depends-on:/d' "$T/tpl-seed-nodeps/gitops-instance.yaml.tmpl" && rm -f "$T/tpl-seed-nodeps/gitops-instance.yaml.tmpl.bak"
+expect_fail "assembler rejects a seed template that drops only its required dependency edges" "must depend on exactly the reviewed set" \
+  "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --template-dir "$T/tpl-seed-nodeps" --output-dir "$T/tpl-seed-nodeps-out"
+check "no output was published for the seed-without-dependencies template" test ! -e "$T/tpl-seed-nodeps-out"
 copy_templates "$T/tpl-egress"
 python3 -I - "$T/tpl-egress/networkpolicy.yaml.tmpl" <<'PY'
 import sys
@@ -1158,8 +1176,8 @@ golden_rc=0
 golden_lines "$T/mc" "$T/region" "$T/mc-shared.yaml" > "$T/golden.fresh" || golden_rc=$?
 check "the only committed bootstrap-gitops artifacts are the README and the shared CRDs" \
   bash -c "[[ -z \$(find '$ROOT/bootstrap-gitops' -type f ! -name README.md ! -path '$ROOT/bootstrap-gitops/parent-artifacts/shared-crds.yaml') ]]"
-check "committed shared CRDs equal a fresh assembly and the golden digest line" \
-  bash -c "cmp '$ROOT/bootstrap-gitops/parent-artifacts/shared-crds.yaml' '$T/mc-shared.yaml' && [[ \$(shasum -a 256 '$ROOT/bootstrap-gitops/parent-artifacts/shared-crds.yaml' | awk '{print \$1}') == \$(awk '/  shared-crds.yaml\$/ {print \$1}' '$GOLDEN') ]]"
+check "committed shared CRDs equal a fresh assembly (and the recorded digest in ordinary mode)" \
+  bash -c "cmp '$ROOT/bootstrap-gitops/parent-artifacts/shared-crds.yaml' '$T/mc-shared.yaml' && { [[ '${UPDATE_GOLDEN:-}' == 1 ]] || [[ \$(shasum -a 256 '$ROOT/bootstrap-gitops/parent-artifacts/shared-crds.yaml' | awk '{print \$1}') == \$(awk '/  shared-crds.yaml\$/ {print \$1}' '$GOLDEN') ]]; }"
 check "generated bundles use only the synthetic project and no real identifiers" \
   bash -c "! grep -rEi 'gcp-hcp-commons|rflores|-gke|dev-mgt|dev-reg' '$T/mc' '$T/region' '$T/mc-shared.yaml' '$ROOT/bootstrap-gitops' '$TOOL/pins.yaml' '$TOOL/bundle-templates' --include='*.yaml' --include='*.tmpl'"
 check "active bootstrap/ is unchanged since the merge base with $BOOTSTRAP_BASE_REF (committed, staged, unstaged, untracked)" \
