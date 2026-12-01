@@ -24,12 +24,12 @@ Both probers discover clusters from the MC's forwarding rules and learn each clu
   - **Every region.** MCs will exist in every GCP region, so the design can't depend on region-specific behaviour.
   - **No globally reachable internal load balancers.** Enabling ILB global access on every hosted cluster's private router is expected to meet security pushback.
   - **Per-cluster signal.** Availability must be queryable per cluster ID, and alerts must be per cluster, never merged across clusters.
-  - **Low noise.** Clusters change state often. Probing must not page during expected transitions (creation, deletion, rolling restarts, silenced/limited-support clusters).
+  - **Low noise.** Clusters change state often. Probing must not page during expected transitions (creation, deletion, silenced/limited-support clusters). Rolling restarts are **not** a suppressed transition: they are meant to be zero downtime, so an API that fails probes through one is a real defect and pages like any other outage.
   - **Cost.** Monitoring cost must stay small relative to the revenue of small clusters.
   - **Scale.** Up to 100 hosted clusters per MC (one GCP project and one GKE cluster per MC).
 - **Assumptions**:
   - `/livez` answers anonymously with `200 ok`, on both the private ILB and the public endpoint. Verified on OCP 5.0.0-ec.6.
-  - **Endpoint choice: `/livez`.** It reports whether the API server process is healthy, and it deliberately stays healthy during graceful shutdown, which `/readyz` doesn't. That avoids false outages when a probe hits a terminating replica during a rolling restart. Whether an etcd-only outage turns `/livez` red is **not verified** for the tested build (upstream kube-apiserver registers an etcd check under `/livez`, but we didn't confirm it for 5.0.0-ec.6). See Open Questions.
+  - **Endpoint choice: `/livez`.** It reports whether the API server process is healthy, and it deliberately stays healthy during graceful shutdown, which `/readyz` doesn't. That avoids false outages when a probe hits a terminating replica during a rolling restart, without hiding a restart that really drops the API. Whether an etcd-only outage turns `/livez` red is **not verified** for the tested build (upstream kube-apiserver registers an etcd check under `/livez`, but we didn't confirm it for 5.0.0-ec.6). See Open Questions.
   - GKE names each hosted cluster's load balancer forwarding rules with a description containing `networking.gke.io/service-name`:
     - `clusters-<clusterID>-<name>/private-router` for the internal LB, in both access modes;
     - `clusters-<clusterID>-<name>/router` for the external LB, PublicAndPrivate only.
@@ -216,6 +216,7 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
     ```
     It fires for 24h after an intentional PublicAndPrivate → Private change, which is acceptable for a ticket. Not yet tested: the 24h range and this expression.
 * **Prober unhealthy (page):** the synthetic monitor's own `uptime_check/check_passed` is failing (discovery or metric write).
+* **No rolling-restart suppression:** nothing suppresses alerts during restarts of the kube-apiserver, router or private router. A restart that is truly zero downtime never fails two consecutive probes, so it doesn't page; one that drops the API for more than about a minute does, which is the signal we want. Not yet tested: a rolling restart of the probed cluster's own kube-apiserver and router with the prober running (the spike only restarted a neighbouring cluster's router, 28/28 probes healthy). Run that before relying on this.
 * **Paging behaviour:** Cloud Monitoring opens one incident per (`_id`, `path`) label set, which maps to one PagerDuty incident per cluster and path. A PublicAndPrivate cluster fully down opens two. MC-wide inhibition is the fan-out control for the diagnose agent.
 * **Alert latency ≈ 4–5.5 min:**
   * up to 60s until the next probe;
