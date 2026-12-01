@@ -1,6 +1,6 @@
 # Machine-readable allowlist of cluster-admin-equivalent controllers.
 #
-# This file exists so the release verification check can fail closed when a
+# This file exists so the bootstrap invariant check can fail closed when a
 # rendered manifest binds a cluster-admin-equivalent identity that nobody has
 # reviewed. It intentionally carries only what the check needs: the identity,
 # its kind, and whether the check must observe it in a render.
@@ -36,7 +36,7 @@ entries:
   - id: gitops-application-controller
     identity: argocd/gitops-argocd-application-controller
     kind: ServiceAccount
-    inRepo: true
+    inRepo: false
 
   - id: gitops-operator-manager
     identity: gitops-operator/openshift-gitops-operator-controller-manager
