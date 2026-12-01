@@ -13,7 +13,9 @@ Monitor every hosted cluster's kube-apiserver `/livez` with **two Cloud Monitori
 - **Private prober (every hosted cluster):** probes each cluster's private-router internal load balancer from inside the MC's own VPC, in the same region.
 - **Public prober (PublicAndPrivate clusters only):** probes each cluster's public API endpoint over the internet.
 
-Both probers discover clusters from the MC's forwarding rules and learn each cluster's API hostname from its serving certificate. That means **no per-cluster resources**: no PSC endpoints, no Service Directory entries, no Gecko or HyperShift changes. Every probe sends the cluster's hostname and fully verifies TLS. Results go to `custom.googleapis.com/hcp/api_up`, labelled `{cluster_id, path, management_cluster}`. PromQL alert policies, following the [integrated alerting framework](integrated-alerting-framework.md), page once per failing cluster and path.
+Both probers decide **what should be probed** from the MC's own `HostedCluster` objects (Kubernetes API), and find **what exists** from the MC's load balancer forwarding rules (Compute API). A cluster that should have a load balancer but doesn't is reported down, so a load balancer that never appears or disappears is an outage, not silence. Clusters that are still being created or are being deleted are skipped. Every probe sends the cluster's API hostname as SNI and fully verifies TLS.
+
+That means **no per-cluster resources**: no PSC endpoints, no Service Directory entries, no Gecko or HyperShift changes. Results go to `custom.googleapis.com/hcp/api_up`, labelled `{cluster_id, path, management_cluster}`. PromQL alert policies, following the [integrated alerting framework](integrated-alerting-framework.md), page once per failing cluster and path.
 
 ## Context
 
@@ -30,11 +32,18 @@ Both probers discover clusters from the MC's forwarding rules and learn each clu
 - **Assumptions**:
   - `/livez` answers anonymously with `200 ok`, on both the private ILB and the public endpoint. Verified on OCP 5.0.0-ec.6.
   - **Endpoint choice: `/livez`.** It reports whether the API server process is healthy, and it deliberately stays healthy during graceful shutdown, which `/readyz` doesn't. That avoids false outages when a probe hits a terminating replica during a rolling restart, without hiding a restart that really drops the API. Whether an etcd-only outage turns `/livez` red is **not verified** for the tested build (upstream kube-apiserver registers an etcd check under `/livez`, but we didn't confirm it for 5.0.0-ec.6). See Open Questions.
+  - Each hosted cluster is a `HostedCluster` in a `clusters-<clusterID>` namespace on its MC, with:
+    - `spec.platform.gcp.endpointAccess`: `Private` or `PublicAndPrivate`;
+    - `status.controlPlaneEndpoint.host`: the API hostname, `api.<clusterName>-<slug>.<baseDomain>`;
+    - the annotation `hypershift.openshift.io/HasBeenAvailable`, which HyperShift sets when the cluster first becomes available and never removes;
+    - a `deletionTimestamp` while it is being deleted.
+
+    `spec.clusterID` is not populated until HyperShift reconciles the object, so the cluster ID is taken from the namespace name.
   - GKE names each hosted cluster's load balancer forwarding rules with a description containing `networking.gke.io/service-name`:
     - `clusters-<clusterID>-<name>/private-router` for the internal LB, in both access modes;
     - `clusters-<clusterID>-<name>/router` for the external LB, PublicAndPrivate only.
-  - The cluster's internal serving certificate lists `api.<clusterName>-<slug>.<baseDomain>` among its names. When that hostname is sent as SNI, the router serves the cluster's publicly trusted certificate (Let's Encrypt via cert-manager, 90-day duration, renewed at 30 days remaining).
-  - HyperShift exports per-cluster metrics keyed by `_id` (= cluster ID): `hypershift_cluster_limited_support_enabled`, `hypershift_cluster_silence_alerts`, `hypershift_cluster_waiting_initial_availability_duration_seconds` and `hypershift_cluster_deleting_duration_seconds`. The existing `hcp:cluster:alertable` recording rule is built from the first two.
+  - When the cluster's API hostname is sent as SNI, the router serves the cluster's publicly trusted certificate (Let's Encrypt via cert-manager, 90-day duration, renewed at 30 days remaining).
+  - HyperShift exports per-cluster metrics keyed by `_id` (= cluster ID), including `hypershift_cluster_limited_support_enabled` and `hypershift_cluster_silence_alerts`. The existing `hcp:cluster:alertable` recording rule is built from them: 0 for silenced and limited-support clusters.
 
 ## Alternatives Considered
 
@@ -85,7 +94,8 @@ flowchart LR
         end
         PUBFN["Public prober<br/>Cloud Run function (no VPC)"]
         FR[("Compute API<br/>forwarding rules")]
-        CM["Cloud Monitoring<br/>2 synthetic monitors (60s)<br/>api_up + cert metrics, PromQL alerts"]
+        K8S[("MC Kubernetes API<br/>HostedClusters")]
+        CM["Cloud Monitoring<br/>2 synthetic monitors (60s)<br/>api_up, PromQL alerts"]
     end
 
     INTERNET(("Internet"))
@@ -95,6 +105,8 @@ flowchart LR
     PUBFN -- "GET /livez, TLS verified" --> INTERNET --> ELB
     CM -- "invoke every 60s" --> PRIVFN
     CM -- "invoke every 60s" --> PUBFN
+    PRIVFN -. "list HostedClusters" .-> K8S
+    PUBFN -. "list HostedClusters" .-> K8S
     PRIVFN -. "list INTERNAL */private-router" .-> FR
     PUBFN -. "list EXTERNAL */router" .-> FR
     PRIVFN -- "api_up{path=private}" --> CM
@@ -113,47 +125,54 @@ sequenceDiagram
     autonumber
     participant CM as Cloud Monitoring<br/>(synthetic monitor)
     participant FN as Private prober<br/>(Cloud Run function)
+    participant K8S as MC Kubernetes API
     participant CA as Compute API
     participant ILB as private-router ILB<br/>(→ router → kube-apiserver)
 
     CM->>FN: invoke (every 60s)
+    FN->>K8S: list HostedClusters
+    K8S-->>FN: cluster ID, access mode, hostname, HasBeenAvailable, deletionTimestamp
+    Note over FN: skip clusters still creating or being deleted
     FN->>CA: list INTERNAL forwarding rules in the MC region
     CA-->>FN: rules named clusters-CLUSTERID-NAME/private-router → [cluster ID, ILB IP]
-    par for every hosted cluster
-        opt hostname not yet known
-            FN->>ILB: TLS handshake without SNI (read internal cert)
-            ILB-->>FN: cert lists api.NAME-SLUG.BASEDOMAIN (NAME must match the cluster)
-        end
+    Note over FN: expected cluster with no rule → api_up = 0 (NO_PRIVATE_LB)
+    par for every expected cluster with a load balancer
         FN->>ILB: new connection, SNI = hostname, GET /livez (5s hard deadline)
         ILB-->>FN: trusted cert + 200 "ok", or error / timeout / cert problem
     end
     FN->>CM: write api_up{cluster_id, path="private"}
-    FN-->>CM: run result (fails only if discovery or the write failed)
+    FN-->>CM: run result (fails if discovery, the HostedCluster list or the write failed)
 ```
 
 The public prober is the same, except:
-- it lists EXTERNAL `*/router` forwarding rules to find PublicAndPrivate clusters;
-- it resolves each hostname from the matching cluster's internal certificate;
-- it calls `https://api.<name>-<slug>.<baseDomain>/livez` over the internet.
+- it only expects PublicAndPrivate clusters and lists EXTERNAL `*/router` forwarding rules;
+- a missing load balancer is reported as `NO_PUBLIC_LB`;
+- it calls `https://api.<name>-<slug>.<baseDomain>/livez` over the internet, resolving the hostname through public DNS like a customer would.
 
 ### Components
 
 | Component | Owner / mechanism | Per |
 |---|---|---|
-| Prober egress subnet in the MC VPC, prober service accounts, custom role (`compute.forwardingRules.list`), two Cloud Run functions, two synthetic monitors | Terraform, `terraform/modules/management-cluster` (gcp-hcp-infra) | MC |
-| Prober source (one codebase, `MODE=private\|public`) | Node.js function source in gcp-hcp-infra (`functions/hc-api-prober`), unit-tested. Synthetic monitors require the Node.js runtime and functions built from source, not container images. | — |
-| Alert policies (per-cluster, coverage, MC-wide, prober health) and the `hcp:cluster:probe_suppressed` recording rule | `MonitoringAlertPolicy` via Config Connector/ArgoCD in the alerting-policies chart, per the [integrated alerting framework](integrated-alerting-framework.md) | MC |
-| GMP export allowlist entries for the HyperShift lifecycle metrics | `helm/charts/prometheus-hcp` (gcp-hcp-infra) | — |
+| Prober egress subnet in the MC VPC, prober service accounts, custom role (`compute.forwardingRules.list`), `roles/container.clusterViewer`, two Cloud Run functions, two synthetic monitors | Terraform, `terraform/modules/management-cluster` (gcp-hcp-infra) | MC |
+| Kubernetes RBAC: a ClusterRole with `get`/`list` on `hostedclusters.hypershift.openshift.io`, bound to the prober service account's email | ArgoCD/Helm in gcp-hcp-infra | MC |
+| Prober source (one codebase, `MODE=private\|public`) | Node.js function source in gcp-hcp-infra (`functions/hc-api-prober`), unit-tested; `BASE_DOMAINS` is needed only for the certificate hostname fallback. Synthetic monitors require the Node.js runtime and functions built from source, not container images. | — |
+| Alert policies (per-cluster, MC-wide, eligibility, prober health, monitor not running) | `MonitoringAlertPolicy` via Config Connector/ArgoCD in the alerting-policies chart, per the [integrated alerting framework](integrated-alerting-framework.md) | MC |
 
-Nothing is created per hosted cluster. A new cluster appears in the next run (≤ 60s) once GKE has created its load balancers, and disappears when they're deleted.
+Nothing is created per hosted cluster. A new cluster is probed from the first run after HyperShift marks it available, and stops being probed when its deletion starts.
 
 ### Probe semantics
 
+* **Expected clusters.** Each run lists the MC's HostedClusters:
+  * A cluster without the `HasBeenAvailable` annotation is **creating** and is skipped. A cluster with a `deletionTimestamp` is **deleting** and is skipped, including its load balancers. Neither writes a sample or pages.
+  * Because HyperShift never removes `HasBeenAvailable`, a cluster that later becomes unavailable is still expected, and pages.
+  * The private prober expects every remaining cluster. The public prober expects the `PublicAndPrivate` ones. An unrecognised `endpointAccess` is reported down on the private path (`INVALID_ACCESS`).
+* **Missing load balancer.** An expected cluster whose load balancer has no forwarding rule is **down** (`NO_PRIVATE_LB` / `NO_PUBLIC_LB`). A load balancer that belongs to no HostedCluster is still probed and logged (`LB_WITHOUT_EXPECTED_CLUSTER`), so a missing object never hides a running cluster.
 * **Up** = full TLS verification (chain, expiry, hostname) with SNI = the cluster's API hostname, **and** HTTP 200 with body `ok` from `/livez`.
-* **Hostname identity:** the API hostname learned from the certificate must be `api.<name>-<slug>.<baseDomain>`, where `<name>` is the cluster name from the forwarding rule's namespace (`clusters-<clusterID>-<name>`). A load balancer that reaches another cluster presents that cluster's name, so it is reported down (`HOSTNAME_NOT_IN_CERT`) instead of being verified against the wrong cluster's valid certificate.
+* **Hostname.** The hostname comes from `status.controlPlaneEndpoint.host`. Because the load balancer of a different cluster presents that cluster's certificate, hostname verification reports a mis-routed target as down instead of passing it. If a HostedCluster has no hostname yet, the prober learns it once from the certificate the load balancer presents without SNI, accepting only `api.<name>-<slug>.<baseDomain>` for that cluster's own `<name>` and a configured base domain.
 * Each probe has a **hard 5s deadline** (not a socket-idle timeout) and opens a **fresh connection** with no keep-alive and no TLS session cache. A resumed TLS session returns an empty peer certificate, and reused connections can hide failures that only affect new connections.
-* One result per cluster per path per run. The failure reason (`TIMEOUT`, `ECONNREFUSED`, `CERT_HAS_EXPIRED`, `HOSTNAME_MISMATCH`, `HTTP_503`, …) is logged.
-* A run **fails** only when discovery or the metric write fails (prober health), never because a cluster is down.
+* One result per cluster per path per run. The failure reason (`TIMEOUT`, `ECONNREFUSED`, `CERT_HAS_EXPIRED`, `HOSTNAME_MISMATCH`, `HTTP_503`, `NO_PRIVATE_LB`, …) is logged.
+* **If the HostedCluster list fails**, the prober still probes every discovered load balancer, so customer-facing detection doesn't depend on the MC's Kubernetes API, and then fails the run so prober health pages. Clusters that are creating or deleting may be probed and page during that window.
+* A run **fails** when discovery, the HostedCluster list or the metric write fails (prober health), never because a cluster is down.
 
 ### Signal and reporting
 
@@ -166,65 +185,36 @@ Nothing is created per hosted cluster. A new cluster appears in the next run (�
   avg by (cluster_id, path) (
     avg_over_time({"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global"}[30d]))
   ```
-  `avg_over_time` skips gaps (minutes with no sample), so reporting must treat missing data explicitly rather than read it as up.
+  `avg_over_time` skips gaps (minutes with no sample, which include creating and deleting periods), so reporting must treat missing data explicitly rather than read it as up.
 
 ### Alerting
 
 All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC project, routed to PagerDuty and the diagnose agent per the [integrated alerting framework](integrated-alerting-framework.md). In the queries below, `UP` stands for `{"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global"}`.
 
-* **Lifecycle suppression recording rule (prerequisite).** Cloud Monitoring rejects a policy that references a metric it has never ingested ("The following PromQL metric(s) are invalid", tested). The HyperShift creation and deletion metrics only exist while a cluster is in those states. So a new recording rule in the alerting-policies chart provides an always-present series, using the same `or vector(0)` pattern as `hcp:cluster:alertable`:
-  ```promql
-  hcp:cluster:probe_suppressed =
-      (max by (_id) (hypershift_cluster_waiting_initial_availability_duration_seconds) > bool 0)
-    or (max by (_id) (hypershift_cluster_deleting_duration_seconds) > bool 0)
-    or vector(0)
-  ```
-  This also needs the misspelled GMP allowlist entry fixed and `hypershift_cluster_deleting_duration_seconds` added (Open Questions).
-* **Eligible probes.** In the queries below, `ELIGIBLE` is the per-(cluster, path) `api_up` series for clusters that should page. It fails open: a cluster is dropped only when eligibility telemetry positively says so, never because that telemetry is missing.
+* **Lifecycle** is handled by the prober: creating and deleting clusters write no `api_up` sample, so nothing can alert on them. Silenced and limited-support clusters are handled in the alert, through the existing `hcp:cluster:alertable` rule.
+* **Eligible probes.** `ELIGIBLE` is the per-(cluster, path) `api_up` series for clusters that should page. It fails open: a cluster is dropped only when `hcp:cluster:alertable` positively says `0`, never because that metric is missing.
   ```promql
   ELIGIBLE =
     label_replace(min by (cluster_id, path) (UP), "_id", "$1", "cluster_id", "(.*)")
       unless on(_id) (hcp:cluster:alertable == 0)
-      unless on(_id) (hcp:cluster:probe_suppressed == 1)
   ```
-  `hcp:cluster:alertable` carries an explicit `0` for silenced and limited-support clusters (tested), so `unless … == 0` is equivalent to `and … == 1` while the metric is healthy. The difference is during an eligibility-telemetry outage: with `and … == 1`, every `api_up == 0` would lose its join and a real outage would page nobody. With `unless … == 0`, clusters page as normal (and silenced clusters page too, which is the safer error).
-* **Per-cluster API down (page):** one alert per (`_id`, `path`), suppressed for silenced, limited-support, creating and deleting clusters, and while the MC-wide condition holds:
+  `hcp:cluster:alertable` carries an explicit `0` for silenced and limited-support clusters (tested), so `unless … == 0` is equivalent to `and … == 1` while the metric is healthy. The difference is during an outage of that telemetry: with `and … == 1`, every `api_up == 0` would lose its join and a real outage would page nobody. With `unless … == 0`, clusters page as normal, and silenced clusters page too, which is the safer error.
+* **Per-cluster API down (page):** one alert per (`_id`, `path`), suppressed for silenced and limited-support clusters, and while the MC-wide condition holds:
   ```promql
   (ELIGIBLE == 0)
     unless on() (sum(ELIGIBLE == bool 0) / count(ELIGIBLE) > 0.5 and count(ELIGIBLE) >= 3)
   ```
-  The condition duration is 60s, effectively two consecutive failed probes.
-* **MC-wide probe failure (page, once):** `sum(ELIGIBLE == bool 0) / count(ELIGIBLE) > 0.5 and count(ELIGIBLE) >= 3`. This points at the prober, the egress path or the MC rather than individual clusters. Per-cluster pages are inhibited while it holds, so the diagnose agent and on-call get one alert, not up to 100 per path. The page and its inhibition use the same eligible set, so clusters that are being created or are silenced can't trigger it or dilute it. It counts (cluster, path) pairs, so a PublicAndPrivate cluster counts twice, and at least 3 monitored paths are needed.
+  The condition duration is 60s, effectively two consecutive failed probes. A missing load balancer is an `api_up == 0` and pages through the same alert.
+* **MC-wide probe failure (page, once):** `sum(ELIGIBLE == bool 0) / count(ELIGIBLE) > 0.5 and count(ELIGIBLE) >= 3`. This points at the prober, the egress path or the MC rather than individual clusters. Per-cluster pages are inhibited while it holds, so the diagnose agent and on-call get one alert, not up to 100 per path. The page and its inhibition use the same eligible set, so silenced clusters can't trigger it or dilute it. It counts (cluster, path) pairs, so a PublicAndPrivate cluster counts twice, and at least 3 monitored paths are needed.
 * **Eligibility telemetry missing (ticket/warning):** a probed cluster with no `hcp:cluster:alertable` series, meaning the join data is stale or the recording rule stopped:
   ```promql
-  label_replace(max by (cluster_id) (present_over_time({"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global"}[10m])), "_id", "$1", "cluster_id", "(.*)")
+  label_replace(max by (cluster_id) (present_over_time(UP[10m])), "_id", "$1", "cluster_id", "(.*)")
     unless on(_id) hcp:cluster:alertable
   ```
   While this fires, API-down alerts still page (fail open), so this is a ticket, not a page.
-* **Coverage (ticket/warning):** a cluster that should be monitored but has no recent sample.
-  * Private path: catches a missing load balancer, discovery bugs and stopped series.
-    ```promql
-    (hcp:cluster:alertable == 1)
-      unless on(_id) (hcp:cluster:probe_suppressed == 1)
-      unless on(_id) label_replace(present_over_time({"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global","path"="private"}[10m]), "_id", "$1", "cluster_id", "(.*)")
-    ```
-  * Public path: needs an independent statement of which clusters *should* have a public endpoint. HyperShift knows it (`spec.platform.gcp.endpointAccess = PublicAndPrivate`) but doesn't export it today. The fix is a small addition to the HyperShift operator's per-cluster metrics, following the pattern of `hypershift_cluster_silence_alerts` (same `namespace`, `name`, `_id` labels). Call it `hypershift_cluster_public_endpoint`, value 1 for PublicAndPrivate and 0 for Private (name to be agreed with the HyperShift team), plus a GMP allowlist entry. The alert is then the same shape as the private one, and catches a public load balancer that never enters discovery, a deleted one, and an outage of any length:
-    ```promql
-    (hypershift_cluster_public_endpoint == 1)
-      and on(_id) (hcp:cluster:alertable == 1)
-      unless on(_id) (hcp:cluster:probe_suppressed == 1)
-      unless on(_id) label_replace(present_over_time({"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global","path"="public"}[10m]), "_id", "$1", "cluster_id", "(.*)")
-    ```
-    Until that metric exists, use this interim history-based rule instead. It only detects the *recent loss* of coverage seen in the last 24h: a new PublicAndPrivate cluster that never gets a public sample, or an outage longer than 24h, is missed. It also fires for 24h after an intentional PublicAndPrivate → Private change, which is acceptable for a ticket.
-    ```promql
-    (max by (cluster_id) (present_over_time({"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global","path"="public"}[24h]))
-      unless max by (cluster_id) (present_over_time({"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global","path"="public"}[10m])))
-      and max by (cluster_id) (present_over_time({"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global","path"="private"}[10m]))
-    ```
-    Not yet tested: either public expression, or the 24h range. The new HyperShift metric is a small change needed only for this coverage alert; the probing itself still needs no HyperShift change.
-* **Prober unhealthy (page):** the synthetic monitor's own `uptime_check/check_passed` is failing (discovery or metric write).
-* **Monitor not running (page), one per monitor:** no `uptime_check/check_passed` result at all for 5 minutes (about five missed 60s runs), using a metric-absence condition scoped to that monitor's check ID. This is separate from a reported failure: if the function, its invoker permission, the schedule or the monitor itself breaks, no result arrives, `api_up` stops, and the per-cluster and MC-wide alerts have nothing to evaluate. Use the monitor's executions rather than `api_up` as the heartbeat, because the public prober legitimately writes no `api_up` when an MC has no PublicAndPrivate clusters. Not yet tested: absence behaviour for synthetic monitors, for example by removing the invoker role or pausing the monitor.
-* **No rolling-restart suppression:** nothing suppresses alerts during restarts of the kube-apiserver, router or private router. A restart that is truly zero downtime never fails two consecutive probes, so it doesn't page; one that drops the API for more than about a minute does, which is the signal we want. Not yet tested: a rolling restart of the probed cluster's own kube-apiserver and router with the prober running (the spike only restarted a neighbouring cluster's router, 28/28 probes healthy). Run that before relying on this.
+* **Prober unhealthy (page):** the synthetic monitor's own `uptime_check/check_passed` is failing. That covers failed discovery, a failed HostedCluster list and a failed metric write.
+* **Monitor not running (page), one per monitor:** no `uptime_check/check_passed` result at all for 5 minutes (about five missed 60s runs), using a metric-absence condition scoped to that monitor's check ID. This is separate from a reported failure: if the function, its invoker permission, the schedule or the monitor itself breaks, no result arrives, `api_up` stops, and the per-cluster and MC-wide alerts have nothing to evaluate. The monitor's executions are the heartbeat, not `api_up`, because the public prober legitimately writes no `api_up` when an MC has no PublicAndPrivate clusters.
+* **No rolling-restart suppression:** nothing suppresses alerts during restarts of the kube-apiserver, router or private router. A restart that is truly zero downtime never fails two consecutive probes, so it doesn't page; one that drops the API for more than about a minute does, which is the signal we want.
 * **Paging behaviour:** Cloud Monitoring opens one incident per (`_id`, `path`) label set, which maps to one PagerDuty incident per cluster and path. A PublicAndPrivate cluster fully down opens two. MC-wide inhibition is the fan-out control for the diagnose agent.
 * **Alert latency ≈ 4–5.5 min:**
   * up to 60s until the next probe;
@@ -232,7 +222,7 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
   * plus about 2 min of Cloud Monitoring ingestion and evaluation, which we can't tune;
   * plus up to ~1–2 min on full outages because `/livez` stays healthy during graceful shutdown.
 
-  Measured: 5m32s for a full API outage, 5m25s for a router outage.
+  Measured: 5m32s for a full API outage, 5m25s for a router outage, about 4m10s for a removed public load balancer.
 * SLO targets and burn-rate alerting are out of scope; they belong in a separate SLO decision that consumes `api_up`.
 
 ## Decision Rationale
@@ -244,14 +234,11 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
     * every region with no ILB global access;
     * per-cluster metrics and alerts;
     * about $1.20 per cluster per month.
-  * Discovery from forwarding rules and hostnames from certificates mean **nothing is created per hosted cluster**: no PSC endpoints, no Service Directory entries, no Gecko manifests, no HyperShift change, no per-cluster Monitoring objects or quota.
+  * The MC's HostedClusters already say which clusters exist, whether each is public, what its hostname is, and whether it is creating or deleting. Reading them means **nothing is created per hosted cluster** and nothing needs cleaning up: no PSC endpoints, no Service Directory entries, no Gecko manifests, no HyperShift change, no per-cluster Monitoring objects or quota. The objects live and die with the cluster.
+  * The prober owns lifecycle suppression, so creation and deletion can't page.
   * The cost is not actively probing Red Hat's PSC data path. We accept that, rather than pay about $7.30 more per cluster per month and add a per-cluster PSC endpoint, a Config Connector chain and a HyperShift accept-list change.
-* **Evidence** (GCP-346 spike, dev environment in northamerica-northeast2, 2026-11-12/13):
-  * **Load balancer direct, tested with ILB global access off on every cluster:**
-    * the private prober discovered both test clusters from forwarding rules;
-    * it learned their hostnames from the internal certificates;
-    * it fully verified their public certificates over SNI;
-    * it answered in 22–25 ms.
+* **Evidence** (GCP-346 spike, dev environment in northamerica-northeast2, 2026-11-12 to 2026-12-01):
+  * **Load balancer direct, tested with ILB global access off on every cluster:** the private prober discovered the clusters from forwarding rules, fully verified their public certificates over SNI, and answered in 22–25 ms.
 
     | Injected failure (Private cluster) | Load balancer direct alert | PSC-endpoint prober (alt. 5) |
     |---|---|---|
@@ -260,19 +247,18 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
     | Red Hat-side PSC NAT path blocked | **missed** | 5m12s |
 
   * **Passive PSC producer metrics don't reveal that failure.** During the PSC NAT block, the per-attachment `dropped_received_packets_count` and `dropped_sent_packets_count` stayed 0, and new and open connections looked normal.
-  * **Public path** (batched public prober from the PSC-model test):
-    * a public-only failure (public LB blocked) alerted `{cluster, public}` only, in 4m36s;
-    * a full API outage alerted `{cluster, private}` and `{cluster, public}` separately.
+  * **Public path:** a public-only failure (public LB blocked) alerted `{cluster, public}` only, in 4m36s. A full API outage alerted `{cluster, private}` and `{cluster, public}` separately.
+  * **Lifecycle and expected set** (the implementation prober, `functions/hc-api-prober`, reading HostedClusters through the GKE DNS endpoint with the narrow RBAC role):
+    * **Creating:** a new PublicAndPrivate cluster was skipped for the 5 minutes until `HasBeenAvailable`, was `up` on both paths 29 seconds after HyperShift marked it available, and raised no alerts.
+    * **Deleting:** the same cluster was skipped from the moment its deletion started, wrote no down samples, and raised no alerts during teardown.
+    * **Missing load balancer:** deleting a PublicAndPrivate cluster's `router` Service reported `NO_PUBLIC_LB` within about a minute and alerted `{cluster, public}` after about 4 minutes. The private path stayed up.
+    * **Fail-open eligibility:** clusters with no `hcp:cluster:alertable` series still alerted, about 4.5 minutes after their first down sample.
+    * **Silenced cluster:** with `hypershift.openshift.io/silence-cluster-alerts` set, `hcp:cluster:alertable` became 0 within about 70 seconds, `api_up` stayed 0 for 8 minutes, the condition above returned nothing, and no alert fired.
+    * **HostedCluster list fails:** with the prober's RBAC removed, both probers logged the failed list, kept probing and writing `api_up`, and the synthetic monitor's `check_passed` turned false within 1–2 minutes.
+    * **Identity:** an access token with only the `cloud-platform` scope reached GKE RBAC as the service account's numeric ID and was denied. The function also needs the `userinfo.email` scope for an email-based RBAC binding.
   * **Certificates:** SNI through the private ILB returns the cluster's trusted certificate and verifies. A wrong cluster returns the internal `kubernetes` certificate, so hostname verification catches mis-routed targets. A local test confirmed an expired certificate reports `CERT_HAS_EXPIRED` with negative expiry, and a byte-trickling server times out at the hard deadline.
-  * **Fresh connections matter:** a spike prober reusing TLS sessions produced false `HOSTNAME_MISMATCH` failures, including a false alert on an untouched cluster during another cluster's router restart. With a fresh connection per probe, the same restart test showed no cross-cluster effect (28/28 healthy).
-  * Per-cluster availability PromQL returned the expected values. Alerts carried the cluster ID and path labels.
-  * **PromQL policy tested** (the earlier form `… and on(_id) (hcp:cluster:alertable == 1)`, without the lifecycle clause; the `ELIGIBLE` form, the eligibility-missing alert and the public coverage alert are not yet tested):
-    * it fired per path with `_id` mapped from `cluster_id`: private path 5m32s after the outage, PSC path 6m34s;
-    * with the cluster silenced (`hypershift.openshift.io/silence-cluster-alerts` label → `hcp:cluster:alertable` = 0), the same outage produced **no alert**;
-    * a policy referencing the HyperShift creation and deletion metrics was **rejected at creation**, because they aren't exported, hence the recording rule above.
-  * **Implementation prober** (gcp-hcp-infra `functions/hc-api-prober`) deployed in both modes:
-    * private mode discovered both clusters from INTERNAL forwarding rules;
-    * public mode discovered only the PublicAndPrivate cluster from EXTERNAL forwarding rules, learned its hostname from the public LB's certificate (no SNI), and probed it through public DNS with full TLS verification.
+  * **Fresh connections matter:** a prober reusing TLS sessions produced false `HOSTNAME_MISMATCH` failures, including a false alert on an untouched cluster during another cluster's router restart. With a fresh connection per probe, the same restart test showed no cross-cluster effect (28/28 healthy).
+  * Per-cluster availability PromQL returned the expected values, and alerts carried the cluster ID and path labels. Cloud Monitoring rejects a policy that references a metric it has never ingested, so every metric in the policies above is one that is always present.
 * **Comparison** (cost at 1,000 clusters, half of them PublicAndPrivate; see Cost):
 
   | | Private clusters | RH-side PSC failures | Every region w/o ILB global access | Per-cluster resources | Cost / HC / month |
@@ -281,7 +267,7 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
   | 2. Private uptime check → ILB | yes | missed | **no** | uptime check + SD | ~$39 per check |
   | 3. Private uptime check → PSC | — | — | — | not viable | — |
   | 4. Per-cluster synthetic monitor | yes | depends on path | yes | function + monitor | ~$52 |
-  | 5. Batched, PSC endpoints | yes | **detected** | yes | PSC endpoint + SD + Config Connector, HyperShift change | ~$8.60 |
+  | 5. Batched, PSC endpoints | yes | **detected** | yes | PSC endpoint + SD + Config Connector, HyperShift change | ~$8.50 |
   | **6. Batched, load balancer direct** | **yes** | missed | **yes** | **none** | **~$1.20** |
   | 7. In-cluster probing | — | no | yes | — | excluded |
 
@@ -290,19 +276,23 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
 ### Positive
 
 * Red Hat learns about API outages within about 4–5.5 minutes, per cluster and per path, including Private clusters probed over the private network.
+* A load balancer that never appears or disappears is an outage, not silence.
+* Creating and deleting clusters never page. Silenced and limited-support clusters are suppressed, and MC-wide failures are inhibited.
 * An expired or untrusted API certificate counts as down on both paths, with the reason logged. Advance warning of expiry comes from a separate cert-manager based alert.
-* No per-cluster resources, lifecycle or quota, and no Gecko, Config Connector or HyperShift changes. Monitoring follows GKE's load balancers automatically.
+* No per-cluster resources, lifecycle, cleanup or quota, and no Gecko, Config Connector or HyperShift changes. Monitoring follows the cluster objects and GKE's load balancers automatically.
 * No ILB global access, no monitoring VPC, no PSC endpoints.
 * About $1.20 per hosted cluster per month (~$1,200 per 1,000 clusters).
-* One metric gives per-cluster availability reporting, dashboards and alerting. Alerts are suppressed for silenced, limited-support, creating and deleting clusters, and inhibited during MC-wide failures.
+* One metric gives per-cluster availability reporting, dashboards and alerting.
 
 ### Negative
 
 * **Red Hat-side PSC data-path failures are not detected synthetically:** service attachment, PSC NAT, or firewall rules between them and the ILB. That is the path customer worker nodes use. The PSC producer metrics don't reveal such failures either (tested). **Scope of the guarantee:** `api_up` on the private path means "the kube-apiserver is reachable through the private load balancer from inside the MC's region". It does not mean customer-side reachability over PSC. We accept this gap as part of choosing load balancer direct, and no alert in this design detects it. A compensating signal (for example konnectivity or worker-node connectivity) is tracked as a follow-up in Open Questions, not as a rollout requirement. Teams that need PSC-path coverage should choose alternative 5, which closes it for ~$7.30 per cluster per month.
+* The probers depend on the MC's Kubernetes API (through the GKE DNS endpoint) for the expected set. If it is unavailable they keep probing every load balancer and the prober-health alert pages, but creating and deleting clusters may page during that window.
+* A cluster that never becomes available is never probed. Provisioning failures are a creation-time concern, outside this design.
 * Probes come from a single location, the MC's region. A regional Google Cloud problem could look like an outage. This is accepted for simplicity; the MC-wide alert and prober-health alert help distinguish the two.
 * Alert latency is about 4–5.5 minutes, roughly 1–2 minutes slower than uptime checks, partly because `/livez` stays healthy during graceful shutdown.
 * We own prober code (discovery, TLS verification, metric writes), with its tests, releases and on-call runbook.
-* Discovery depends on GKE's forwarding-rule description format, and hostname learning depends on the internal certificate listing the API hostname. A change in either breaks discovery for affected clusters. The coverage alert detects that for the private path.
+* Discovery depends on GKE's forwarding-rule description format and on the HostedCluster fields and `HasBeenAvailable` annotation described above. A change in either breaks discovery for affected clusters, and surfaces as `LB_WITHOUT_EXPECTED_CLUSTER`, `NO_*_LB` or skipped clusters in the prober logs.
 * The availability metric is self-written. Missing data must be handled explicitly in reporting.
 
 ## Cross-Cutting Concerns
@@ -310,28 +300,31 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
 ### Reliability:
 
 * **Scalability**:
-  * Per run: one paginated forwarding-rules list call per prober, and up to two TLS connections per cluster. The extra one is the hostname learn, cached per function instance.
-  * Probes run in parallel, each bounded by the 5s hard deadline. Two clusters took ~25 ms; 100 clusters stays well inside the 30s function timeout.
+  * Per run: one paginated forwarding-rules list call and one paginated HostedCluster list call per prober, and one TLS connection per cluster (a second only if the hostname has to be learned from the certificate, cached per function instance).
+  * Probes run in parallel, each bounded by the 5s hard deadline. Three clusters took about 25 ms each; 100 clusters stays well inside the 30s function timeout.
   * The prober egress subnet needs only a few IPs (a /26 suffices).
   * Limits: 1,000 simultaneously open alerts per policy (one policy set per MC); 30 labels per custom metric; 200k active series per custom metric on `global`.
 * **Observability**:
   * Per-cluster `api_up` series.
-  * Structured prober logs per target: cluster, target, hostname, reason, latency.
+  * Structured prober logs per target: cluster, target, hostname, reason, latency, plus skipped (creating/deleting) clusters and `LB_WITHOUT_EXPECTED_CLUSTER`.
   * The synthetic monitors' own pass/fail and run history.
-  * Coverage, MC-wide and prober-health alerts.
+  * MC-wide, eligibility, prober-health and monitor-not-running alerts.
 * **Resiliency**:
-  * Probers are stateless and re-discover targets on every run.
-  * A failed run never hides cluster health: it fires the prober-health alert.
+  * Probers are stateless and re-read the expected set and the load balancers on every run.
+  * A failed run never hides cluster health: it still writes `api_up` where it can, and fires the prober-health alert.
   * Synthetic monitors don't retry a failed run; the next run happens 60s later.
 
 ### Security:
 
-* **Prober identity:** a custom role with only `compute.forwardingRules.list`, plus `roles/monitoring.metricWriter`, `roles/logging.logWriter` and `roles/cloudtrace.agent` on the MC project.
+* **Prober identity:**
+  * Google Cloud, on the MC project: a custom role with only `compute.forwardingRules.list`, `roles/container.clusterViewer` (to connect to the cluster), `roles/monitoring.metricWriter`, `roles/logging.logWriter` and `roles/cloudtrace.agent`.
+  * Kubernetes: a ClusterRole with only `get` and `list` on `hostedclusters`, bound to the service account's email. No access to Secrets or any other resource.
+  * The function requests the `userinfo.email` scope so GKE authorises it by email.
 * **Invocation:** probers are invoked only by the Monitoring service agent (`roles/run.invoker`); there is no unauthenticated access.
 * **Builds:** function builds use a dedicated build service account, not the default compute account, which stays disabled.
 * **Probe requests:** anonymous `GET /livez`, with no credentials needed or stored.
 * **TLS:** fully verified on both paths, so expired, wrong or mis-routed certificates count as down.
-* **Network:** the private prober reaches only private-range destinations through a dedicated egress subnet in the MC VPC. No ILB global access is enabled, and nothing in the customer project is touched.
+* **Network:** the private prober reaches the load balancers only through a dedicated egress subnet in the MC VPC, and reaches the Kubernetes API through the GKE DNS endpoint (see Open Questions). No ILB global access is enabled, and nothing in the customer project is touched.
 * **Data:** prober logs contain cluster API hostnames; they follow the MC project's normal log retention and access controls.
 
 ### Cost:
@@ -360,23 +353,23 @@ Estimates for **1,000 hosted clusters** (10 MCs × 100), half of them PublicAndP
 * **Runbook:** the per-(cluster, path) alert carries the cluster ID and path, and links to prober logs, which hold the failure reason.
   * `private` and `public` both down: API or router.
   * `public` only: public LB, DNS or certificate.
+  * `NO_PRIVATE_LB` / `NO_PUBLIC_LB`: GKE has no forwarding rule for the cluster's `private-router` / `router` Service. Check the Service's events and status.
   * MC-wide alert: prober, egress subnet or MC.
+  * Prober-health alert with `HOSTEDCLUSTER_LIST_FAILED` in the logs: the prober's Kubernetes access (RBAC binding, IAM role, DNS endpoint).
 * **Planned maintenance:** silence clusters through the existing `hypershift_cluster_silence_alerts` / `hcp:cluster:alertable` mechanism.
 
 ## Resolved
 
 * **Prober runtime and packaging (2026-11-13):** synthetic monitors only support 2nd gen Cloud Run functions on the Node.js runtime, created from source (Google docs: the runtime "is restricted to" Node.js). We follow Google's generic "Custom synthetic monitor" template in Node.js, rather than a Go/Konflux image behind Cloud Scheduler, to stay on Google's purpose-built synthetic monitoring service.
-* **Public discovery (2026-11-13):** verified end to end with the implementation prober: EXTERNAL `*/router` forwarding rules, hostname from the public LB's certificate, probe via public DNS.
-* **PSC endpoints vs. load balancer direct (2026-11-13):** load balancer direct is chosen. Red Hat-side PSC data-path failures are an accepted gap, and the private-path guarantee is scoped to reachability through the private load balancer (see Negative).
 
 ## Open Questions
 
-1. **Multiple base domains per region/MC:** hostnames are learned from each cluster's certificate, and the prober accepts a list (`BASE_DOMAINS`). The open part is where Terraform gets that list for each MC.
-2. **GMP allowlist:** the current export allowlist entry `hypershift_cluster_waiting_initial_avaibility_duration_seconds` is misspelled (HyperShift emits `…availability…`), so the metric is not exported today. Fix it, and add `hypershift_cluster_deleting_duration_seconds`, so `hcp:cluster:probe_suppressed` can suppress creating and deleting clusters.
-3. **`/livez` and etcd:** confirm on the target build whether `/livez` fails during an etcd-only outage (for example scale etcd to 0 in dev and watch `/livez`). If it doesn't, decide whether that gap is acceptable or the probe needs `/readyz` semantics.
-4. **Public endpoint metric:** agree the HyperShift metric (`hypershift_cluster_public_endpoint` or similar) that exposes `endpointAccess`, so public coverage doesn't depend on the interim history-based rule.
-5. **Compensating signal for Red Hat-side PSC failures (follow-up, not a rollout blocker):** name and test an alert for the gap described under Consequences, or revisit alternative 5.
-6. **Missing-execution alert:** define and test the absence alert for each synthetic monitor (see Alerting).
+1. **Kubernetes API access path:** the spike reached the MC's Kubernetes API through the GKE DNS endpoint, which is authenticated by IAM and, in dev, reachable from outside the VPC (`allowExternalTraffic`). The public prober has no VPC, so it relies on that. Decide whether that posture is acceptable for production MCs, or whether both probers should join the MC VPC and use the private endpoint (not tested).
+2. **`/livez` and etcd:** confirm on the target build whether `/livez` fails during an etcd-only outage (for example scale etcd to 0 in dev and watch `/livez`). If it doesn't, decide whether that gap is acceptable or the probe needs `/readyz` semantics.
+3. **Compensating signal for Red Hat-side PSC failures (follow-up, not a rollout blocker):** name and test an alert for the gap described under Consequences, or revisit alternative 5.
+4. **Missing-execution alert:** define and test the absence alert for each synthetic monitor (see Alerting), for example by removing the invoker role or pausing the monitor.
+5. **Rolling restarts:** run a rolling restart of the probed cluster's own kube-apiserver and router with the prober running (the spike only restarted a neighbouring cluster's router, 28/28 probes healthy) to confirm the no-suppression stance produces no pages.
+6. **Scale:** exercise the paginated HostedCluster list and the probe fan-out at about 100 clusters on one MC, the MC-wide inhibition and the eligibility-missing alert (none exercised with the test environment's three clusters).
 
 ## References
 
