@@ -318,11 +318,13 @@ Supported mechanisms, strongest first:
   migration. The record is static (a CNAME to a deterministic name), so no
   component watches the load balancer, but it is also dangling until the guest
   ingress operator creates the `*.apps` record.
-* Private clusters need extra design: the public regional-zone record does not
-  directly serve VPC-internal resolution. The CNAME chain may fall out for free
-  (a VPC resolver following the public CNAME hits the private-zone override at
-  the `*.apps` name), but this is unvalidated; otherwise GCP-1202's `-private`
-  Route pattern needs porting. Tracked as an open question below.
+* Private clusters depend on a dated Cloud DNS behavior change: until
+  January 5, 2027, CNAME chasing from a public zone ignores private zones
+  entirely, so the public regional-zone CNAME does not resolve to the private
+  `*.apps` record inside the customer VPC. From that date the chain resolves
+  by design (see Open Questions). Sequencing private-cluster console support
+  after January 5, 2027 avoids extra machinery; GCP-1202's `-private` Route
+  pattern is the fallback if it must ship earlier.
 * The console route's certificate no longer rides the GCP-314 `*.apps` wildcard
   story; the `*.<cluster-domain>` wildcard must be treated as a serving
   dependency of the console (it already is for the API server and OAuth).
@@ -377,11 +379,23 @@ Supported mechanisms, strongest first:
 
 ## Open Questions / Future Work
 
-1. **Private clusters**: does the CNAME chain resolve correctly inside the
-   customer VPC (public CNAME → private-zone override at the `*.apps` name)?
-   If not, who owns the private `console.<cluster-domain>` record while the
-   console runs on workers? GCP-1202's `-private` Route pattern is the
-   fallback.
+1. **Private clusters — resolved by a dated Cloud DNS change, verify on
+   rollout**: until **January 5, 2027**, CNAME chasing from a Cloud DNS public
+   zone searches only public zones and internal DNS — private zones,
+   forwarding zones and response policies are ignored — so the public
+   `console.<cluster-domain>` CNAME does not resolve to the private customer
+   zone's `*.apps` record inside the VPC. Starting **January 5, 2027**, Cloud
+   DNS follows CNAME chains between public and private zones: each hop applies
+   the complete VPC name resolution order, so the public CNAME will resolve
+   against the private `*.apps` record (internal LB) with no extra machinery
+   ([Cloud DNS announcement, Oct 27, 2026](https://cloud.google.com/release-notes#October_27_2026);
+   [VPC name resolution order](https://docs.cloud.google.com/dns/docs/vpc-name-res-order)).
+   Actions: sequence private-cluster console support after that date, set
+   matching TTLs across the CNAME chain (Google's stated best practice), and
+   note that the customer VPC's resolution order applies at the hop — a
+   customer-managed response policy or forwarding zone takes precedence at the
+   `*.apps` name. GCP-1202's `-private` Route pattern remains the fallback for
+   an earlier ship.
 2. **Downloads route**: apply the same componentRoutes treatment to
    `downloads-<cluster>` for consistency (ROSA HCP customizes both).
 3. **Cert secret sync**: decide the exact sync owner (HO secret sync vs. HCCO
@@ -408,5 +422,7 @@ Supported mechanisms, strongest first:
   [Azure/ARO-HCP `cluster_properties_sync.go`](https://github.com/Azure/ARO-HCP),
   [ROSA HCP custom console route](https://cloud.redhat.com/experts/rosa/rosa-hcp-custom-console-route/),
   [OCP Ingress config API](https://docs.redhat.com/en/documentation/openshift_container_platform/4.19/html/config_apis/ingress-config-openshift-io-v1),
-  [OCP Console operator API](https://docs.redhat.com/en/documentation/openshift_container_platform/4.19/html/operator_apis/console-operator-openshift-io-v1)
+  [OCP Console operator API](https://docs.redhat.com/en/documentation/openshift_container_platform/4.19/html/operator_apis/console-operator-openshift-io-v1),
+  [Cloud DNS CNAME chasing change (Jan 5, 2027)](https://cloud.google.com/release-notes#October_27_2026),
+  [Cloud DNS VPC name resolution order](https://docs.cloud.google.com/dns/docs/vpc-name-res-order)
 - Template: [Design Decision Template](../TEMPLATE.md)
