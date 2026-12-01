@@ -567,6 +567,52 @@ expect_failure "--scoped-rbac with only a controller role fails closed" "require
 expect_failure "--server-cluster-role without --scoped-rbac fails closed" "requires --scoped-rbac" \
   "$TMP_DIR/orphan-server-role.log" --pins "$TMP_DIR/good-pins.yaml" --output-dir "$TMP_DIR/orphan-server-role" "${COMMON_ARGS[@]}" --server-cluster-role gitops-server
 
+# Scoped manager ClusterRole must reject wildcard verbs on RBAC roles/clusterroles.
+mkdir -p "$TMP_DIR/scoped-wildcard-chart"
+cp -R "$TOOL_DIR/testdata/operator-chart-src" "$TMP_DIR/scoped-wildcard-chart/chart"
+cat >> "$TMP_DIR/scoped-wildcard-chart/chart/templates/deployment.yaml" <<'EOF'
+            {{- if .Values.scopedRbac.enabled }}
+            - name: CONTROLLER_CLUSTER_ROLE
+              value: {{ .Values.scopedRbac.controllerClusterRole | quote }}
+            - name: SERVER_CLUSTER_ROLE
+              value: {{ .Values.scopedRbac.serverClusterRole | quote }}
+            {{- end }}
+EOF
+cat > "$TMP_DIR/scoped-wildcard-chart/chart/templates/rbac.yaml" <<'EOF'
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: openshift-gitops-operator-controller-manager
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    verbs: ["*"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    verbs: ["bind"]
+    resourceNames: [{{ .Values.scopedRbac.controllerClusterRole | quote }}, {{ .Values.scopedRbac.serverClusterRole | quote }}]
+EOF
+helm package "$TMP_DIR/scoped-wildcard-chart/chart" -d "$TMP_DIR/scoped-wildcard-chart" >/dev/null
+SCOPED_WILDCARD_TGZ="$TMP_DIR/scoped-wildcard-chart/synthetic-operator-chart-0.1.0.tgz"
+write_pins "$TMP_DIR/scoped-wildcard-pins.yaml" "$CRDS_TGZ" "$CRDS_SUM" "$SCOPED_WILDCARD_TGZ" "$(sha256_of "$SCOPED_WILDCARD_TGZ")"
+expect_failure "scoped mode rejects wildcard verb on RBAC clusterroles" "scoped mode rendered a wildcard verb on RBAC roles or clusterroles" \
+  "$TMP_DIR/scoped-wildcard.log" --pins "$TMP_DIR/scoped-wildcard-pins.yaml" --output-dir "$TMP_DIR/out-scoped-wildcard" "${COMMON_ARGS[@]}" \
+  --scoped-rbac --controller-cluster-role gitops-controller --server-cluster-role gitops-server
+
+# Container envFrom cannot be verified statically against the image allowlist.
+mkdir -p "$TMP_DIR/envfrom-chart"
+cp -R "$TOOL_DIR/testdata/operator-chart-src" "$TMP_DIR/envfrom-chart/chart"
+cat >> "$TMP_DIR/envfrom-chart/chart/templates/deployment.yaml" <<'EOF'
+          envFrom:
+            - configMapRef:
+                name: unverified-env
+EOF
+helm package "$TMP_DIR/envfrom-chart/chart" -d "$TMP_DIR/envfrom-chart" >/dev/null
+ENVFROM_TGZ="$TMP_DIR/envfrom-chart/synthetic-operator-chart-0.1.0.tgz"
+write_pins "$TMP_DIR/envfrom-pins.yaml" "$CRDS_TGZ" "$CRDS_SUM" "$ENVFROM_TGZ" "$(sha256_of "$ENVFROM_TGZ")"
+expect_failure "rejects container envFrom that bypasses static image validation" "container envFrom cannot be verified statically" \
+  "$TMP_DIR/envfrom.log" --pins "$TMP_DIR/envfrom-pins.yaml" --output-dir "$TMP_DIR/out-envfrom" "${COMMON_ARGS[@]}"
+
 # Long archive listings must be drained with pipefail enabled (GNU tar SIGPIPE).
 mkdir -p "$TMP_DIR/large-chart"
 cp -R "$TOOL_DIR/testdata/crds-chart-src" "$TMP_DIR/large-chart/chart"

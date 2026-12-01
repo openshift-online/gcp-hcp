@@ -472,6 +472,13 @@ if [[ "$SCOPED_RBAC" == "true" ]]; then
   jq -e '
     [ .[0].rules[] | select((.verbs // []) | index("escalate")) ] | length == 0' <<<"$manager_rules" >/dev/null \
     || die "scoped mode rendered an escalate verb"
+  jq -e '
+    [ .[0].rules[]
+      | select(((.verbs // []) | index("*")) != null
+               and ((.apiGroups // []) | any(. == "*" or . == "rbac.authorization.k8s.io"))
+               and ((.resources // []) | any(. == "*" or . == "roles" or . == "clusterroles"))) ]
+    | length == 0' <<<"$manager_rules" >/dev/null \
+    || die "scoped mode rendered a wildcard verb on RBAC roles or clusterroles"
   jq -e --arg c "$CONTROLLER_CLUSTER_ROLE" --arg s "$SERVER_CLUSTER_ROLE" '
     ([ .[0].rules[] | select((.verbs // []) | index("bind")) ]) as $binds
     | ($binds | length) == 1
@@ -506,6 +513,10 @@ done < <(
     jq -sr '[.[] | (.spec.template.spec.containers // [])[], (.spec.template.spec.initContainers // [])[]] | .[].image' |
     sort -u
 )
+
+yq eval -o=json -I=0 '.' "$WORK_DIR/rendered/operator.yaml" |
+  jq -se 'all([.[] | (.spec.template.spec.containers // [])[], (.spec.template.spec.initContainers // [])[]][]; ((.envFrom // []) | type == "array" and length == 0))' >/dev/null \
+  || die "container envFrom cannot be verified statically against the image allowlist"
 
 while IFS=$'\t' read -r env_name has_literal env_value; do
   [[ -z "$env_name" ]] && continue

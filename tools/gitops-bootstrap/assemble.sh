@@ -327,7 +327,9 @@ validate_controller_policy() {
 
   if jq -e 'has("namespacePrerequisites")' <<<"$json" >/dev/null; then
     jq -e '(.namespacePrerequisites | type == "array")
-           and ([ .namespacePrerequisites[] | has("namespace") and has("rules")
+           and ([ .namespacePrerequisites[] | type == "object"
+                  and (((keys_unsorted - ["namespace","lifecycle","rules"]) | length) == 0)
+                  and has("namespace") and has("rules")
                   and (.rules | type == "array" and length > 0) ] | all)
            and ([ .namespacePrerequisites[]
                   | (has("lifecycle") | not) or .lifecycle == "ensure" or .lifecycle == "existing" ] | all)
@@ -841,11 +843,12 @@ while IFS= read -r line; do
 done < "$ALLOWLIST_FILE"
 allowed_json="$(printf '%s\n' "${ALLOWED[@]}" | jq -R . | jq -s .)"
 jq -e --argjson allowed "$allowed_json" '
-  [ .[] | select(.kind == "Deployment") | .spec.template.spec
-    | ((.containers // []) + (.initContainers // []))[]
-    | .image, ((.env // [])[] | select(.name | test("IMAGE")) | .value) ]
-  | length > 0 and all(. as $v | $allowed | index($v) != null)' <<<"$PREVIEW_JSON" >/dev/null \
-  || die "a container image or *IMAGE* env value is not in the reviewed allowlist"
+  ([ .[] | select(.kind == "Deployment") | .spec.template.spec
+     | ((.containers // []) + (.initContainers // []))[] ] as $ctrs
+   | all($ctrs[]; ((.envFrom // []) | type == "array" and length == 0))
+     and ([ $ctrs[] | .image, ((.env // [])[] | select(.name | test("IMAGE")) | .value) ]
+          | length > 0 and all(. as $v | $allowed | index($v) != null)))' <<<"$PREVIEW_JSON" >/dev/null \
+  || die "a container image, *IMAGE* env value, or envFrom source is not verifiable against the reviewed allowlist"
 
 # Lifecycle annotations: the reviewed seed, the mutation-managed
 # ControllerConfiguration CRD (MC/region) or its fresh-install
@@ -1020,8 +1023,14 @@ if [[ "$SCOPED_RBAC" == "true" ]]; then
     [ .[] | select(.kind == "ClusterRole" and .metadata.name == "openshift-gitops-operator-controller-manager") ] as $cr
     | [ ($cr[0].rules // [])[] | select((.verbs // []) | index("bind")) ] as $b
     | ($cr | length) == 1
-      and ([ ($cr[0].rules // [])[] | select((.verbs // []) | index("escalate")) ] | length) == 0
+      and ([ ($cr[0].rules // [])[]
+             | select(((.verbs // []) | index("escalate")) != null
+                      or (((.verbs // []) | index("*")) != null
+                          and ((.apiGroups // []) | any(. == "*" or . == "rbac.authorization.k8s.io"))
+                          and ((.resources // []) | any(. == "*" or . == "roles" or . == "clusterroles")))) ] | length) == 0
       and ($b | length) == 1
+      and (($b[0] | keys_unsorted | sort) == ["apiGroups", "resourceNames", "resources", "verbs"])
+      and ($b[0].apiGroups == ["rbac.authorization.k8s.io"])
       and ($b[0].resourceNames | sort) == ([$c, $s] | sort)
       and ($b[0].verbs == ["bind"])
       and ($b[0].resources == ["clusterroles"])' <<<"$PREVIEW_JSON" >/dev/null \
@@ -1052,6 +1061,21 @@ if [[ "$CONTROLLER_POLICY" == "true" ]]; then
            and .subjects == [{kind: "ServiceAccount", name: $sa, namespace: $ns}])' \
     <<<"$PREVIEW_JSON" >/dev/null \
     || die "the cluster controller ClusterRole/ClusterRoleBinding is not the pinned cache-read set plus the reviewed cluster rules for the derived subject"
+
+  jq -e --arg inst "$INSTANCE_NAME" --arg sa "$CONTROLLER_SUBJECT" --arg ns "$INSTANCE_NAMESPACE" \
+     --argjson prereqs "$(jq -c '.namespacePrerequisites // []' <<<"$POLICY_JSON")" '
+    . as $objs
+    | ($inst + "-hcp-controller") as $grant
+    | all($prereqs[];
+        . as $e
+        | ([ $objs[] | select(.kind == "Role" and .metadata.namespace == $e.namespace and .metadata.name == $grant) ] as $r
+           | [ $objs[] | select(.kind == "RoleBinding" and .metadata.namespace == $e.namespace and .metadata.name == $grant) ] as $rb
+           | ($r | length) == 1 and $r[0].rules == $e.rules
+             and ($rb | length) == 1
+             and $rb[0].roleRef == {apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: $grant}
+             and $rb[0].subjects == [{kind: "ServiceAccount", name: $sa, namespace: $ns}]))' \
+    <<<"$PREVIEW_JSON" >/dev/null \
+    || die "a prerequisite Role/RoleBinding does not match the reviewed controller policy"
 fi
 
 [[ ! -e "$OUTPUT_DIR" ]] || die "output directory appeared during assembly: $OUTPUT_DIR"

@@ -562,6 +562,7 @@ tamper_policy pol-instance-ns '.namespacePrerequisites[0].namespace = "argocd"'
 tamper_policy pol-duplicate-ns '.namespacePrerequisites[1].namespace = .namespacePrerequisites[0].namespace'
 tamper_policy pol-bad-lifecycle '.namespacePrerequisites[0].lifecycle = "adopt"'
 tamper_policy pol-lifecycle-false '.namespacePrerequisites[0].lifecycle = false'
+tamper_policy pol-unknown-prereq-field '.namespacePrerequisites[0].lifecyle = "existing"'
 tamper_policy pol-no-apigroups '.localRules[0] |= del(.apiGroups)'
 tamper_policy pol-unknown-rule-field '.localRules[0].apiGroup = ["typo"]'
 expect_fail "policy wildcard is rejected" "controller policy: a rule carries a wildcard" \
@@ -596,6 +597,8 @@ expect_fail "an unknown namespace lifecycle is rejected" "unique, non-empty list
   "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --output-dir "$T/pol-o15" --scoped-rbac --controller-policy "$T/pol-bad-lifecycle.yaml"
 expect_fail "an explicit lifecycle: false is rejected (it is not coerced to ensure)" "unique, non-empty list" \
   "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --output-dir "$T/pol-o19" --scoped-rbac --controller-policy "$T/pol-lifecycle-false.yaml"
+expect_fail "an unknown namespacePrerequisites field (e.g. lifecyle typo) is rejected" "unique, non-empty list" \
+  "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --output-dir "$T/pol-o22" --scoped-rbac --controller-policy "$T/pol-unknown-prereq-field.yaml"
 expect_fail "a rule without apiGroups is rejected" "invalid or missing apiGroups" \
   "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --output-dir "$T/pol-o20" --scoped-rbac --controller-policy "$T/pol-no-apigroups.yaml"
 expect_fail "a rule with an unknown field is rejected" "invalid or missing apiGroups" \
@@ -978,6 +981,34 @@ PY
 expect_fail "assembler rejects a NetworkPolicy template with an ingress allow rule" "not exactly the ingress-only default deny" \
   "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --template-dir "$T/tpl-allow" --output-dir "$T/tpl-allow-out" --shared-crds-output "$T/tpl-allow-shared.yaml"
 check "nothing was published for the allow-rule template" bash -c "[[ ! -e '$T/tpl-allow-out' && ! -e '$T/tpl-allow-shared.yaml' ]]"
+copy_templates "$T/tpl-bind-nogroup"
+cat >> "$T/tpl-bind-nogroup/kustomization.scoped.yaml.tmpl" <<'EOF'
+  - target:
+      group: rbac.authorization.k8s.io
+      version: v1
+      kind: ClusterRole
+      name: openshift-gitops-operator-controller-manager
+    patch: |-
+      - op: remove
+        path: /rules/46/apiGroups
+EOF
+expect_fail "assembler rejects a template patch removing apiGroups from the manager bind rule" "the manager ClusterRole is not the reviewed scoped rule set" \
+  "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --scoped-rbac --template-dir "$T/tpl-bind-nogroup" --output-dir "$T/tpl-bind-nogroup-out"
+copy_templates "$T/tpl-prereq-widened"
+cat >> "$T/tpl-prereq-widened/kustomization.scoped.yaml.tmpl" <<'EOF'
+  - target:
+      group: rbac.authorization.k8s.io
+      version: v1
+      kind: Role
+      name: gitops-hcp-controller
+      namespace: cert-manager
+    patch: |-
+      - op: add
+        path: /rules/0/verbs/-
+        value: update
+EOF
+expect_fail "assembler rejects a template patch widening a prerequisite Role after composition" "a prerequisite Role/RoleBinding does not match the reviewed controller policy" \
+  "$TOOL/assemble.sh" --type mc --global-project-id "$SYN_PROJECT" --scoped-rbac --controller-policy "$POLICY_MC" --template-dir "$T/tpl-prereq-widened" --output-dir "$T/tpl-prereq-widened-out"
 
 # seed settings, validated against the actual CRD schema
 yq eval -o=json -I=0 'select(.kind=="ArgoCD")' "$T/mc/gitops-instance.yaml" > "$T/seed.json"
