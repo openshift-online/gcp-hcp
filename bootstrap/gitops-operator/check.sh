@@ -1,0 +1,364 @@
+#!/usr/bin/env bash
+# Offline invariant verifier for bootstrap/gitops-operator/.
+# Requires only kubectl, yq, and python3 (stdlib only). No cluster or network access.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+die() { echo "check.sh: $*" >&2; exit 1; }
+for t in kubectl yq python3; do
+  command -v "$t" >/dev/null 2>&1 || die "missing required tool: $t"
+done
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+# 1. Render active bootstrap/ and all three opt-in overlays.
+kubectl kustomize "$REPO_ROOT/bootstrap" > "$TMP_DIR/bootstrap-active.yaml"
+for ov in mc-region global global-fresh; do
+  kubectl kustomize "$SCRIPT_DIR/overlays/$ov" > "$TMP_DIR/$ov.yaml"
+done
+
+# 2. Prove an activation-side overlay (SecretStore + scoped controller RBAC +
+#    existing argocd-config-release component + quiesce rollback patch) composes
+#    cleanly with standard Kustomize under default load restrictions.
+mkdir -p "$TMP_DIR/repo/bootstrap/components" "$TMP_DIR/repo/act-forward" "$TMP_DIR/repo/act-quiesce"
+cp -R "$SCRIPT_DIR" "$TMP_DIR/repo/bootstrap/gitops-operator"
+cp -R "$REPO_ROOT/bootstrap/components/argocd-config-release" "$TMP_DIR/repo/bootstrap/components/argocd-config-release"
+cat > "$TMP_DIR/repo/act-forward/activation-inputs.yaml" <<'EOF'
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: gitops-registry-bootstrap-gcpsm
+  namespace: gitops-operator
+spec:
+  provider:
+    gcpsm:
+      projectID: synthetic-example-global
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gitops-hcp-controller-local
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch"]
+EOF
+cat > "$TMP_DIR/repo/act-forward/kustomization.yaml" <<'EOF'
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../bootstrap/gitops-operator/overlays/mc-region
+  - activation-inputs.yaml
+components:
+  - ../bootstrap/components/argocd-config-release
+EOF
+kubectl kustomize "$TMP_DIR/repo/act-forward" > "$TMP_DIR/act-forward.yaml"
+
+cat > "$TMP_DIR/repo/act-quiesce/kustomization.yaml" <<'EOF'
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../act-forward
+patches:
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: openshift-gitops-operator-controller-manager
+      namespace: gitops-operator
+    patch: |-
+      - op: remove
+        path: /metadata/annotations/config.kubernetes.io~1depends-on
+      - op: replace
+        path: /spec/replicas
+        value: 0
+EOF
+kubectl kustomize "$TMP_DIR/repo/act-quiesce" > "$TMP_DIR/act-quiesce.yaml"
+
+# 3. Validate all rendered manifests, allowlists, RBAC, depends-on DAG, and hygiene.
+python3 -I - "$REPO_ROOT" "$SCRIPT_DIR" "$TMP_DIR" <<'PY'
+import json, os, re, subprocess, sys
+
+repo_root, op_dir, tmp_dir = sys.argv[1:4]
+errors = []
+
+def fail(msg):
+    errors.append(msg)
+
+def load_docs(path):
+    raw = subprocess.check_output(["yq", "eval", "-o=json", "-I=0", ".", path], text=True)
+    return [json.loads(line) for line in raw.splitlines() if line.strip() and line.strip() != "null"]
+
+def load_one(path):
+    docs = load_docs(path)
+    assert len(docs) == 1, f"expected 1 YAML doc in {path}"
+    return docs[0]
+
+def obj_id(d):
+    api = d.get("apiVersion", "")
+    group = api.split("/")[0] if "/" in api else ""
+    kind = d.get("kind", "")
+    md = d.get("metadata", {})
+    ns = md.get("namespace")
+    name = md.get("name", "")
+    return f"{group}/namespaces/{ns}/{kind}/{name}" if ns else f"{group}/{kind}/{name}"
+
+upstream = load_one(os.path.join(op_dir, "UPSTREAM.yaml"))
+allowlist_doc = load_one(os.path.join(repo_root, "docs", "privileged-controller-allowlist.yaml"))
+allowed_images = set(upstream["allowedImages"])
+allowed_priv = {e["identity"] for e in allowlist_doc["entries"]}
+
+# A. Active bootstrap/ remains opt-in and unaffected.
+root_k = load_one(os.path.join(repo_root, "bootstrap", "kustomization.yaml"))
+if any("gitops-operator" in r for r in root_k.get("resources", [])):
+    fail("bootstrap/kustomization.yaml must not reference gitops-operator")
+
+active_docs = load_docs(os.path.join(tmp_dir, "bootstrap-active.yaml"))
+active_ids = {obj_id(d) for d in active_docs}
+for d in active_docs:
+    md = d.get("metadata", {})
+    if md.get("namespace") == "gitops-operator" or (d.get("kind") == "Namespace" and md.get("name") == "gitops-operator"):
+        fail(f"active bootstrap unexpectedly emits gitops-operator object: {obj_id(d)}")
+    if d.get("kind") == "CustomResourceDefinition" and md.get("name") == "argocds.argoproj.io":
+        fail("active bootstrap unexpectedly emits argocds.argoproj.io CRD")
+
+# Helper: privileged role & binding check (GCP-1429).
+def check_privileged_bindings(label, docs):
+    priv_roles = {"cluster-admin"}
+    for d in docs:
+        if d.get("kind") in ("ClusterRole", "Role"):
+            for r in d.get("rules") or []:
+                verbs = set(r.get("verbs") or [])
+                groups = set(r.get("apiGroups") or [])
+                resources = set(r.get("resources") or [])
+                if "escalate" in verbs or "bind" in verbs or (
+                    "*" in verbs and "*" in groups and "*" in resources
+                ):
+                    priv_roles.add((d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"]))
+                    if d["kind"] == "ClusterRole":
+                        priv_roles.add(d["metadata"]["name"])
+                    break
+    for d in docs:
+        if d.get("kind") not in ("ClusterRoleBinding", "RoleBinding"):
+            continue
+        rr = d.get("roleRef", {})
+        rk = rr.get("kind")
+        rn = rr.get("name")
+        is_priv = (
+            (rk == "ClusterRole" and rn in priv_roles)
+            or (rk, d["metadata"].get("namespace"), rn) in priv_roles
+        )
+        if is_priv:
+            for s in d.get("subjects") or []:
+                ident = f"{s.get('namespace', '')}/{s.get('name', '')}"
+                if ident not in allowed_priv:
+                    fail(f"{label}: unregistered privileged identity {ident} via {obj_id(d)} -> {rk}/{rn}")
+
+check_privileged_bindings("bootstrap-active", active_docs)
+
+# B. Check all 3 public overlays.
+digest_re = re.compile(r"^[a-z0-9.-]+(?::[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$")
+EXTERNAL_ACTIVATION_DEP = "external-secrets.io/namespaces/gitops-operator/SecretStore/gitops-registry-bootstrap-gcpsm"
+PROMOTER_CRD_ID = "apiextensions.k8s.io/CustomResourceDefinition/controllerconfigurations.promoter.argoproj.io"
+
+for ov in ("mc-region", "global", "global-fresh"):
+    docs = load_docs(os.path.join(tmp_dir, f"{ov}.yaml"))
+    ids = {obj_id(d) for d in docs}
+
+    # Disjoint from active bootstrap.
+    overlap = ids & active_ids
+    if overlap:
+        fail(f"{ov}: overlaps with active bootstrap objects: {sorted(overlap)}")
+
+    # No fake SecretStore in public overlays.
+    for d in docs:
+        if d.get("kind") == "SecretStore":
+            fail(f"{ov}: public overlay must not declare SecretStore ({obj_id(d)})")
+
+    # Image digest + allowlist + operator Deployment checks.
+    deps = [d for d in docs if d.get("kind") == "Deployment"]
+    if len(deps) != 1:
+        fail(f"{ov}: expected 1 Deployment, found {len(deps)}")
+    else:
+        dep = deps[0]
+        pod = dep["spec"]["template"]["spec"]
+        if [p.get("name") for p in pod.get("imagePullSecrets", [])] != ["redhat-registry-pull-secret"]:
+            fail(f"{ov}: Deployment missing imagePullSecrets redhat-registry-pull-secret")
+        for c in pod.get("containers", []) + pod.get("initContainers", []):
+            if c.get("envFrom"):
+                fail(f"{ov}: container {c['name']} uses envFrom (cannot statically verify images)")
+            img = c.get("image", "")
+            if not digest_re.match(img) or img not in allowed_images:
+                fail(f"{ov}: unapproved container image {img}")
+            env_map = {}
+            for e in c.get("env", []):
+                env_map[e["name"]] = e
+                if "IMAGE" in e["name"]:
+                    if "valueFrom" in e or "value" not in e:
+                        fail(f"{ov}: image env {e['name']} must be literal value")
+                    elif not digest_re.match(e["value"]) or e["value"] not in allowed_images:
+                        fail(f"{ov}: unapproved image env {e['name']}={e['value']}")
+            for k, expected in (
+                ("ENABLE_CONVERSION_WEBHOOK", "false"),
+                ("WATCH_NAMESPACE", ""),
+                ("ARGOCD_CLUSTER_CONFIG_NAMESPACES", "argocd"),
+                ("CONTROLLER_CLUSTER_ROLE", "gitops-hcp-controller-local"),
+                ("SERVER_CLUSTER_ROLE", "gitops-argocd-server"),
+            ):
+                if env_map.get(k, {}).get("value") != expected:
+                    fail(f"{ov}: manager env {k} != {expected!r}")
+
+    # Manager ClusterRole scoped bind invariant.
+    mgr_cr = next((d for d in docs if d.get("kind") == "ClusterRole" and d["metadata"]["name"] == "openshift-gitops-operator-controller-manager"), None)
+    if not mgr_cr:
+        fail(f"{ov}: missing manager ClusterRole")
+    else:
+        bind_rules = []
+        for r in mgr_cr.get("rules", []):
+            verbs = set(r.get("verbs") or [])
+            groups = set(r.get("apiGroups") or [])
+            res = set(r.get("resources") or [])
+            if "escalate" in verbs:
+                fail(f"{ov}: manager ClusterRole must not grant escalate")
+            if "*" in verbs and (groups & {"rbac.authorization.k8s.io", "*"}) and (res & {"roles", "clusterroles", "*"}):
+                fail(f"{ov}: manager ClusterRole grants wildcard verb on RBAC roles/clusterroles")
+            if "bind" in verbs:
+                bind_rules.append(r)
+        expected_bind = [{
+            "apiGroups": ["rbac.authorization.k8s.io"],
+            "resources": ["clusterroles"],
+            "verbs": ["bind"],
+            "resourceNames": ["gitops-hcp-controller-local", "gitops-argocd-server"],
+        }]
+        if bind_rules != expected_bind:
+            fail(f"{ov}: manager ClusterRole bind rules mismatch: {bind_rules}")
+
+    # CRDs: argocds v1beta1-only, all CRDs deletion:detach, Promoter CRD per-overlay semantics.
+    crds = {d["metadata"]["name"]: d for d in docs if d.get("kind") == "CustomResourceDefinition"}
+    if "argocds.argoproj.io" not in crds:
+        fail(f"{ov}: missing argocds.argoproj.io CRD")
+    else:
+        ac = crds["argocds.argoproj.io"]
+        vers = [v["name"] for v in ac["spec"]["versions"]]
+        if vers != ["v1beta1"] or "conversion" in ac["spec"]:
+            fail(f"{ov}: argocds CRD must be v1beta1-only without spec.conversion (got {vers})")
+    for name, c in crds.items():
+        if c["metadata"].get("annotations", {}).get("client.lifecycle.config.k8s.io/deletion") != "detach":
+            fail(f"{ov}: CRD {name} missing deletion:detach")
+
+    promoter_objs = [d for d in docs if "promoter.argoproj.io" in d.get("apiVersion", "") or d["metadata"].get("name", "").endswith(".promoter.argoproj.io")]
+    if ov == "global":
+        if promoter_objs:
+            fail(f"global: must declare zero promoter.argoproj.io objects (found {[obj_id(d) for d in promoter_objs]})")
+    elif ov == "global-fresh":
+        if list(c["metadata"]["name"] for c in promoter_objs) != ["controllerconfigurations.promoter.argoproj.io"]:
+            fail("global-fresh: must declare only controllerconfigurations.promoter.argoproj.io CRD")
+        pcrd = crds.get("controllerconfigurations.promoter.argoproj.io", {})
+        ann = pcrd.get("metadata", {}).get("annotations", {})
+        if ann.get("client.lifecycle.config.k8s.io/mutation") != "ignore" or ann.get("client.lifecycle.config.k8s.io/deletion") != "detach":
+            fail("global-fresh: controllerconfigurations CRD must have both mutation:ignore and deletion:detach")
+    elif ov == "mc-region":
+        pcrd = crds.get("controllerconfigurations.promoter.argoproj.io")
+        if not pcrd:
+            fail("mc-region: missing controllerconfigurations.promoter.argoproj.io CRD")
+        elif pcrd.get("metadata", {}).get("annotations", {}).get("client.lifecycle.config.k8s.io/mutation") == "ignore":
+            fail("mc-region: controllerconfigurations CRD must not set mutation:ignore")
+
+    # ArgoCD seed invariants.
+    seed = next((d for d in docs if d.get("kind") == "ArgoCD" and d["metadata"]["name"] == "gitops"), None)
+    if not seed:
+        fail(f"{ov}: missing ArgoCD/argocd/gitops seed")
+    else:
+        sann = seed["metadata"].get("annotations", {})
+        if sann.get("client.lifecycle.config.k8s.io/mutation") != "ignore" or sann.get("client.lifecycle.config.k8s.io/deletion") != "detach":
+            fail(f"{ov}: ArgoCD seed missing mutation:ignore + deletion:detach")
+        ss = seed.get("spec", {})
+        if not (ss.get("defaultClusterScopedRoleDisabled") is True and ss.get("disableAdmin") is True and ss.get("usersAnonymousEnabled") is False):
+            fail(f"{ov}: ArgoCD seed missing required scoped/auth defaults")
+        if ss.get("promoter", {}).get("enabled") is not False or ss.get("sourceHydrator", {}).get("enabled") is not False:
+            fail(f"{ov}: ArgoCD seed must explicitly disable promoter and sourceHydrator")
+
+    # ExternalSecret propagation label.
+    es = next((d for d in docs if d.get("kind") == "ExternalSecret" and d["metadata"]["name"] == "redhat-registry-pull-secret"), None)
+    if not es or es["spec"]["target"]["template"]["metadata"]["labels"].get("operator.argoproj.io/propagate-image-pull-secret") != "true":
+        fail(f"{ov}: ExternalSecret missing operator.argoproj.io/propagate-image-pull-secret=true")
+
+    # NetworkPolicy ingress-only default deny.
+    np = next((d for d in docs if d.get("kind") == "NetworkPolicy" and d["metadata"]["name"] == "operator-default-deny-ingress"), None)
+    if not np or np.get("spec") != {"podSelector": {}, "policyTypes": ["Ingress"], "ingress": []}:
+        fail(f"{ov}: NetworkPolicy must be ingress-only default deny")
+
+    # depends-on graph validation (resolution + acyclicity + global-fresh no-dep on mutation:ignore CRD).
+    graph = {}
+    for d in docs:
+        src = obj_id(d)
+        raw_dep = d.get("metadata", {}).get("annotations", {}).get("config.kubernetes.io/depends-on", "")
+        targets = [t.strip() for t in raw_dep.split(",") if t.strip()]
+        graph[src] = targets
+        for t in targets:
+            if t not in ids and t != EXTERNAL_ACTIVATION_DEP:
+                fail(f"{ov}: {src} depends-on unresolved target {t}")
+            if ov == "global-fresh" and t == PROMOTER_CRD_ID:
+                fail(f"global-fresh: {src} must not depend on mutation:ignore target {PROMOTER_CRD_ID}")
+    if ov == "mc-region":
+        for req_src in (
+            "apps/namespaces/gitops-operator/Deployment/openshift-gitops-operator-controller-manager",
+            "argoproj.io/namespaces/argocd/ArgoCD/gitops",
+        ):
+            if PROMOTER_CRD_ID not in graph.get(req_src, []):
+                fail(f"mc-region: {req_src} must depend on {PROMOTER_CRD_ID}")
+    # Cycle check (DFS).
+    state = {}
+    def dfs(u):
+        state[u] = 1
+        for v in graph.get(u, []):
+            if state.get(v) == 1:
+                fail(f"{ov}: depends-on cycle involving {u} -> {v}")
+            elif state.get(v, 0) == 0:
+                dfs(v)
+        state[u] = 2
+    for node in list(graph):
+        if state.get(node, 0) == 0:
+            dfs(node)
+
+    check_privileged_bindings(ov, docs)
+
+# C. Activation + release + quiesce composition checks.
+act_docs = load_docs(os.path.join(tmp_dir, "act-forward.yaml"))
+act_ids = {obj_id(d) for d in act_docs}
+for d in act_docs:
+    for t in [x.strip() for x in d.get("metadata", {}).get("annotations", {}).get("config.kubernetes.io/depends-on", "").split(",") if x.strip()]:
+        if t not in act_ids:
+            fail(f"act-forward: unresolved depends-on target {t}")
+act_seed = next(d for d in act_docs if d.get("kind") == "ArgoCD" and d["metadata"]["name"] == "gitops")
+if act_seed["metadata"]["annotations"].get("configmanagement.gke.io/managed") != "disabled":
+    fail("act-forward: argocd-config-release component did not set managed:disabled on ArgoCD/gitops")
+
+quiesce_docs = load_docs(os.path.join(tmp_dir, "act-quiesce.yaml"))
+q_mgr = next(d for d in quiesce_docs if d.get("kind") == "Deployment")
+if q_mgr["spec"]["replicas"] != 0 or "config.kubernetes.io/depends-on" in q_mgr["metadata"].get("annotations", {}):
+    fail("act-quiesce: quiesce patch must scale manager to 0 and remove depends-on")
+
+# D. Public repo hygiene: no real project IDs or personal identifiers.
+forbidden = re.compile(r"gcp-hcp-commons|gcp-hcp-(int|stg|prd)-|rflores|dev-mgt|dev-reg", re.IGNORECASE)
+for root, _, files in os.walk(op_dir):
+    for fn in files:
+        p = os.path.join(root, fn)
+        if fn == "check.sh":
+            continue
+        with open(p, "r", errors="ignore") as f:
+            txt = f.read()
+        m = forbidden.search(txt)
+        if m:
+            fail(f"public hygiene: forbidden identifier {m.group(0)!r} in {os.path.relpath(p, repo_root)}")
+
+if errors:
+    for e in errors:
+        print(f"FAIL: {e}", file=sys.stderr)
+    sys.exit(1)
+
+print("OK: bootstrap/gitops-operator checks passed (active bootstrap untouched; mc-region, global, global-fresh, activation/release/quiesce, image allowlist, RBAC/GCP-1429, depends-on DAG, hygiene).")
+PY

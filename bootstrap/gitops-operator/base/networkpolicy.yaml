@@ -1,0 +1,15 @@
+# Ingress-only default deny for the operator namespace.
+# Egress (API server / DNS) is unchanged; kubelet probes come from the pod's
+# own node. Effective only where CNI enforces NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: operator-default-deny-ingress
+  namespace: gitops-operator
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress: []

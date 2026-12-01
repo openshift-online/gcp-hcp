@@ -1,0 +1,82 @@
+# OpenShift GitOps Operator Bootstrap (Opt-In)
+
+> **Status: inactive / opt-in only.** Active `bootstrap/kustomization.yaml` does
+> not reference this directory; existing active `bootstrap/` objects and renders
+> are unchanged. Nothing here authorizes persistent cluster activation or claims
+> vendor GKE support or certification (vendor support/certification targets 1.23
+> under `GCP-1444`).
+
+Direct Kustomize manifests for running **OpenShift GitOps Operator `1.22.2-7`**
+on GKE without OLM, following the same repository pattern as
+`bootstrap/external-secrets/` and `bootstrap/argocd/`.
+
+## Layout
+
+```text
+bootstrap/gitops-operator/
+├── UPSTREAM.yaml                            # Single pin/provenance source (bundle + 15 digest-pinned images)
+├── update.sh                                # Maintainer updater (regenerates generated YAML from pinned bundle)
+├── check.sh                                 # Offline Kustomize, digest-allowlist, RBAC, and DAG check
+├── base/                                    # Operator Namespace, scoped RBAC, NetworkPolicy, ArgoCD seed, pull ExternalSecret,
+│                                            # plus generated operator.yaml and 4 core CRDs (crds.yaml)
+├── components/promoter-controller-config-crd/ # Optional controllerconfigurations.promoter.argoproj.io CRD (deletion: detach)
+└── overlays/
+    ├── mc-region/                           # Management-cluster & region targets (includes Promoter dependency CRD)
+    ├── global/                              # Brownfield global targets (omits all promoter.argoproj.io objects)
+    └── global-fresh/                        # Fresh global with no standalone Promoter (mutation:ignore + deletion:detach)
+```
+
+## Updating & Validating
+
+```bash
+# Regenerate generated manifests from an extracted or fetched 1.22.2-7 OLM bundle:
+bootstrap/gitops-operator/update.sh --bundle-dir /path/to/bundle
+# Or with authenticated skopeo:
+bootstrap/gitops-operator/update.sh --fetch --authfile /path/to/pull-secret
+
+# Run offline validation (kubectl kustomize, image allowlist, RBAC/GCP-1429, depends-on DAG):
+bootstrap/gitops-operator/check.sh
+```
+
+## Required Activation-Side Inputs (Not in Public Repo)
+
+None of the `overlays/*` directories are directly deployable on their own because
+private environment project IDs and per-target controller policies stay out of
+this public repository. Any activation overlay composing one of these overlays
+must supply:
+
+1. **`SecretStore/gitops-registry-bootstrap-gcpsm`** in `gitops-operator` (for
+   MC/region: `spec.provider.gcpsm.projectID: <env-global-project-id>`; for
+   global: local project auto-detection or explicit project ID). `base/registry.yaml`
+   depends on this SecretStore so Config Sync fails closed if it is omitted.
+2. **Reviewed per-target controller RBAC** (`ClusterRole/gitops-hcp-controller-local`,
+   `ClusterRole/gitops-hcp-controller-cluster` + binding, and any namespace
+   prerequisite `Role`/`RoleBinding`s from `GCP-1285`/`GCP-1433`), plus a patch
+   appending them to `ArgoCD/argocd/gitops` `config.kubernetes.io/depends-on`.
+3. **Day-two single-owner opt-in** in `gcp-hcp-infra` `argocd-config`
+   (`operator.scopedControllerRoles: true`, `operator.controllerPermissions.owner: bootstrap`)
+   and source-declared handoff/release using `bootstrap/components/argocd-config-{handoff,release}/`.
+
+## Operational Boundaries
+
+- **Shared Argo CD CRDs (`applications`, `applicationsets`, `appprojects`):**
+  During brownfield adoption, active `bootstrap/argocd/install.yaml` continues
+  to own these three CRDs (as exercised in `GCP-1288`). When retiring legacy
+  `install.yaml` or building an operator-only fresh-cluster parent, run
+  `update.sh --shared-crds-out <path>` to emit the pinned 1.22.2-7 schemas.
+- **Standalone Promoter on Global:** `overlays/global/` emits zero
+  `promoter.argoproj.io` objects and `base/gitops-instance.yaml` sets
+  `spec.promoter.enabled: false` and `spec.sourceHydrator.enabled: false`,
+  preserving the existing standalone upstream Promoter deployment and schema.
+  `overlays/global-fresh/` protects existing schemas via `mutation: ignore` +
+  `deletion: detach` and declares no `depends-on` edges targeting it.
+- **Privileged Identity Disposition (`GCP-1429`):** Scoped operator RBAC removes
+  unqualified `bind`/`escalate` in favor of a `resourceNames`-bounded `bind` on
+  `gitops-hcp-controller-local` and `gitops-argocd-server`. Because the manager
+  runs with `WATCH_NAMESPACE=""`, cluster-wide Secret access remains — direct
+  reduction is not full isolation. Privileged identities remain governed by
+  `GCP-1429` and checked against `docs/privileged-controller-allowlist.yaml`.
+- **Durable Records (Unchanged):**
+  - Rehearsal record: [`docs/gitops-migration/gcp-1288/GCP-1288_LIFECYCLE_REHEARSAL.md`](../../docs/gitops-migration/gcp-1288/GCP-1288_LIFECYCLE_REHEARSAL.md)
+  - Release validation & RBAC review: [`docs/gitops-migration/gcp-1286/`](../../docs/gitops-migration/gcp-1286/)
+  - Configuration ownership & handoff: [`design-decisions/automation/operator-managed-argocd-configuration.md`](../../design-decisions/automation/operator-managed-argocd-configuration.md), [`docs/openshift-gitops-configuration-handoff.md`](../../docs/openshift-gitops-configuration-handoff.md)

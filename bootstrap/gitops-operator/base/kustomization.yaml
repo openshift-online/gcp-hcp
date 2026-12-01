@@ -1,0 +1,45 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Opt-in OpenShift GitOps Operator base (not referenced by bootstrap/kustomization.yaml).
+# Active bootstrap/ retains the argocd Namespace, ESO, argocd-local-gcpsm,
+# root-app ApplicationSet, and the three shared Argo CD CRDs (applications,
+# applicationsets, appprojects) during brownfield adoption.
+resources:
+  - namespace.yaml
+  - crds.yaml
+  - operator.yaml
+  - registry.yaml
+  - networkpolicy.yaml
+  - gitops-instance.yaml
+  - scoped-rbac.yaml
+
+patches:
+  # Keep child CRDs detached on removal so rollback/retirement never cascades
+  # into deleting retained ArgoCD or NotificationsConfiguration objects.
+  - target:
+      group: apiextensions.k8s.io
+      version: v1
+      kind: CustomResourceDefinition
+    patch: |-
+      apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      metadata:
+        name: not-used
+        annotations:
+          client.lifecycle.config.k8s.io/deletion: detach
+  # Manager starts only after its core CRDs and registry pull ExternalSecret exist.
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: openshift-gitops-operator-controller-manager
+      namespace: gitops-operator
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: openshift-gitops-operator-controller-manager
+        namespace: gitops-operator
+        annotations:
+          config.kubernetes.io/depends-on: apiextensions.k8s.io/CustomResourceDefinition/argocds.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/namespacemanagements.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/notificationsconfigurations.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/rolloutmanagers.argoproj.io,external-secrets.io/namespaces/gitops-operator/ExternalSecret/redhat-registry-pull-secret

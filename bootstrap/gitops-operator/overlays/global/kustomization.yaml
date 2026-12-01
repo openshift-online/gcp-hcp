@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Opt-in overlay for brownfield global targets with standalone upstream Promoter.
+# Declares zero promoter.argoproj.io CRDs or CRs so the existing standalone
+# Promoter owner retains its newer schema, CRs, namespace, credentials, and gates.
+# Operator-managed Promoter and Source Hydrator stay explicitly disabled in base.
+#
+# Not directly deployable on its own: an activation overlay must supply
+# SecretStore/gitops-registry-bootstrap-gcpsm and the target's reviewed
+# controller RBAC (GCP-1285 / GCP-1433).
+resources:
+  - ../../base

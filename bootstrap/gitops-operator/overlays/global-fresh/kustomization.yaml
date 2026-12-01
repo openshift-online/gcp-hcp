@@ -1,0 +1,35 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Opt-in overlay for a FRESH global target with NO existing standalone Promoter.
+# Declares only controllerconfigurations.promoter.argoproj.io with BOTH
+# client.lifecycle.config.k8s.io/mutation: ignore (so Config Sync never
+# overwrites or downgrades an existing newer schema if one is present) and
+# client.lifecycle.config.k8s.io/deletion: detach.
+#
+# Nothing may depend on this CRD here: Config Sync skips dependents of a
+# mutation:ignore target on subsequent syncs.
+#
+# Not directly deployable on its own: an activation overlay must supply
+# SecretStore/gitops-registry-bootstrap-gcpsm and the target's reviewed
+# controller RBAC (GCP-1285 / GCP-1433).
+resources:
+  - ../../base
+
+components:
+  - ../../components/promoter-controller-config-crd
+
+patches:
+  - target:
+      group: apiextensions.k8s.io
+      version: v1
+      kind: CustomResourceDefinition
+      name: controllerconfigurations.promoter.argoproj.io
+    patch: |-
+      apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      metadata:
+        name: controllerconfigurations.promoter.argoproj.io
+        annotations:
+          client.lifecycle.config.k8s.io/mutation: ignore
+          client.lifecycle.config.k8s.io/deletion: detach
