@@ -202,9 +202,11 @@ zone is reconciled opt-in by the PSC controller,
   the `external-api-cert` pattern) covers `console.<cluster-domain>`, and
   GCP-1202 proved it serving the console. What is new is the delivery path: the
   wildcard secret must reach the guest `openshift-config` namespace as a
-  `componentRoutes` `servingCertKeyPairSecret`. The precedent is the
-  ingress-default-certificate sync (HO → control-plane namespace → guest
-  `openshift-ingress`); the same mechanism can target `openshift-config`.
+  `componentRoutes` `servingCertKeyPairSecret`. The recommended mechanism is a
+  purpose-built extension of the ingress-default-certificate sync chain (HO →
+  control-plane namespace → guest), with the same secret also written to guest
+  `openshift-config` under a fixed name; no generic sync mechanism exists today
+  (see Open Questions).
   Compared with `design-decisions/networking/google-managed-certificates.md`:
   Google-managed `ManagedCertificate` resources are not applicable here — they
   require a GCE ingress with HTTP-01 validation, while the console is served by
@@ -309,9 +311,10 @@ Supported mechanisms, strongest first:
 ### Negative
 
 * One new control-plane code path on a temporary deployment: the sync of the
-  `*.<cluster-domain>` wildcard secret into guest `openshift-config`. (The DNS
-  record needs no reconciler — see below.) The cert sync and the
-  componentRoutes configuration survive the GCP-1352 migration.
+  `*.<cluster-domain>` wildcard secret into guest `openshift-config` — a
+  small extension of the existing ingress default-cert sync chain (see Open
+  Questions). (The DNS record needs no reconciler — see below.) The cert sync
+  and the componentRoutes configuration survive the GCP-1352 migration.
 * The console record in the regional zone resolves through the customer-zone
   `*.apps` wildcard, coupling a Red Hat-zone record to customer-plane
   infrastructure during private preview; the record is re-pointed at
@@ -398,12 +401,29 @@ Supported mechanisms, strongest first:
    an earlier ship.
 2. **Downloads route**: apply the same componentRoutes treatment to
    `downloads-<cluster>` for consistency (ROSA HCP customizes both).
-3. **Cert secret sync**: decide the exact sync owner (HCCO vs. CPO, TBD) for
-   `*.<cluster-domain>` → guest `openshift-config`, and its condition
-   reporting (mirror `IngressDefaultCertificateSynced`). Gecko has no
-   guest-cluster write access, by design, so it is not a candidate for this
-   sync; its role stays on the management-cluster side (componentRoutes,
-   DNSEndpoint, Certificate).
+3. **Cert secret sync — investigated (GCP-1540 sub-spike)**: no generic
+   MC→guest secret sync exists in HyperShift; all eleven existing sync paths
+   are purpose-built (ingress default cert, pull secret, user CA bundle,
+   proxy/OIDC/konnectivity CAs, OIDC client secrets, cloud credentials, …),
+   and nothing today lands an MC-side secret in guest `openshift-config` for a
+   guest operator to consume. The two-hop architecture is proven — HO copies
+   HC-namespace → HCP-namespace
+   (`reconcileIngressDefaultCertSync`), HCCO copies HCP-namespace → guest
+   (it holds both clients and is cluster-admin in the guest as
+   `system:hosted-cluster-config`, and already writes guest
+   `openshift-config` for OIDC client secrets). Recommended path for this
+   decision: a purpose-built extension of the existing ingress default-cert
+   chain — when the ingress default certificate is configured, HCCO also
+   writes the synced secret into guest `openshift-config` under a fixed name,
+   reusing the `IngressDefaultCertificateSynced` condition (a few lines in
+   `reconcileIngressController`; no new CRD or security surface). The
+   `*.<cluster-domain>` wildcard can serve as both the IC default certificate
+   and the componentRoutes secret, so one write covers the need. Remaining
+   owner choice: HCCO (natural, follows the chain) vs. CPO. A generic
+   `spec`-level sync list (source secret/configmap → guest namespace/name) is
+   feasible as a follow-up (~10–14 files) but requires a destination-namespace
+   allowlist and name-derivation rules to prevent privilege escalation and
+   clobbering of HyperShift-managed guest secrets.
 
 ## References
 
