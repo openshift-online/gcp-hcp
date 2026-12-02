@@ -3,6 +3,9 @@
 # operator.argoproj.io/propagate-image-pull-secret=true into managed Argo CD
 # instance namespaces (argocd).
 #
+# Runtime preconditions (one labeled source; target absent or this instance's
+# owned copy) are documented in README.md "Pull-secret preflight".
+#
 # SecretStore/gitops-registry-bootstrap-gcpsm is intentionally NOT declared in
 # this public base because cross-project MC/region clusters require the private
 # environment's global GCP project ID. Activation overlays must supply that

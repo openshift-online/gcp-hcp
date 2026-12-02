@@ -356,6 +356,14 @@ for ov in ("mc-region", "global", "global-fresh"):
         if not any(rule_matches(r, "", "pods/eviction") and "create" in rule_verbs(r) for r in mgr_cr.get("rules", [])):
             fail(f"{ov}: manager ClusterRole must retain create on pods/eviction")
 
+        # No-OLM package: the pinned manager registers the OLM scheme only when
+        # the API exists and enables the GitopsService controller only on
+        # OpenShift (gitops-operator@cf327714 cmd/main.go), so update.sh drops the
+        # CSV operators.coreos.com grant. Fail closed if it returns.
+        for r in mgr_cr.get("rules", []):
+            if "operators.coreos.com" in (r.get("apiGroups") or []):
+                fail(f"{ov}: manager ClusterRole must not grant operators.coreos.com (no-OLM package)")
+
         # GCP-1433: cleanup lists by selector and deletes each owned object; it
         # never uses collection delete. RBAC cannot label-scope list.
         for r in mgr_cr.get("rules", []):

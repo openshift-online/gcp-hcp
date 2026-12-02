@@ -64,6 +64,35 @@ must supply:
    use a reviewed ConfigMap-only handoff copy. Fresh targets with neither object
    need no seed handoff; they still need the single-owner opt-in above.
 
+### Pull-secret preflight (before the manager starts)
+
+The operator copies labeled source Secrets from `gitops-operator` into `argocd`
+and attaches only copies it controls to operand ServiceAccounts
+(`argocd-operator@a213c171036a`, `controllers/argocd/secret.go`). Two runtime
+conditions cannot be expressed here; check them under the existing
+activation/handoff protocol:
+
+1. **Source.** After the ExternalSecret reports ready, the resulting
+   `gitops-operator/redhat-registry-pull-secret` Secret must carry
+   `operator.argoproj.io/propagate-image-pull-secret: "true"` and be the only
+   Secret in that namespace with that label. Two or more matches make the
+   operator skip propagation and delete its own existing copy; rotate through
+   the existing ESO/source owner in place, without an overlapping second source.
+2. **Target.** `argocd/redhat-registry-pull-secret` must be absent, or
+   recognizable as this instance's copy: label
+   `operator.argoproj.io/image-pull-secret-source: redhat-registry-pull-secret`
+   plus a `controller: true` owner reference to `ArgoCD/gitops` carrying the
+   current CR UID. The name alone is not sufficient. An unmanaged Secret of that
+   name blocks the copy and replaces operand `imagePullSecrets` with an empty
+   list; STOP and resolve it with the current Secret owner under the reviewed
+   handoff. Do not delete, relabel, adopt, or edit Secret metadata or finalizers
+   automatically.
+
+After the manager reconciles, confirm the copied Secret's ownership and that each
+required operand ServiceAccount references it before starting or resuming those
+operands. `depends-on` orders object creation only; it does not wait for
+asynchronous ESO Secret readiness. Do not print Secret data.
+
 ## Operational Boundaries
 
 - **Existing IAP trust boundary:** The seed mirrors the legacy authproxy
@@ -118,8 +147,12 @@ must supply:
   `gitops-hcp-controller-local` and `gitops-argocd-server` (ClusterRoles) and
   the five operator-managed component Roles in `argocd` for instance `gitops`.
   Because the manager runs with `WATCH_NAMESPACE=""`, cluster-wide Secret access
-  remains — direct reduction is not full isolation. `gitops-argocd-server` also
-  preserves the pinned operator's broad cluster-wide `get`/`patch`/`delete`
+  remains — direct reduction is not full isolation. The operator-generated
+  ApplicationSet ClusterRole
+  (`gitops-argocd-argocd-applicationset-controller`) keeps the pinned
+  cluster-wide read on Secrets/ConfigMaps; the pinned reconciler rewrites
+  differing rules, so this package does not narrow it. `gitops-argocd-server`
+  also preserves the pinned operator's broad cluster-wide `get`/`patch`/`delete`
   server rule. Selected writes are namespaced as described above; replacing the
   remaining broad rule with a finite list changes Argo CD server behavior and is
   a functionality and authority decision tracked under `GCP-1429`, not silently
