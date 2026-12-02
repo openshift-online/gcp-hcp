@@ -177,7 +177,11 @@ check_privileged_bindings("bootstrap-active", active_docs)
 def rule_matches(rule, group, resource):
     groups = set(rule.get("apiGroups") or [])
     resources = set(rule.get("resources") or [])
-    return ("*" in groups or group in groups) and ("*" in resources or resource in resources)
+    subresource = resource.partition("/")[2]
+    return ("*" in groups or group in groups) and (
+        "*" in resources or resource in resources
+        or bool(subresource and f"*/{subresource}" in resources)
+    )
 
 def rule_verbs(rule):
     return set(rule.get("verbs") or [])
@@ -359,10 +363,10 @@ for ov in ("mc-region", "global", "global-fresh"):
         # No-OLM package: the pinned manager registers the OLM scheme only when
         # the API exists and enables the GitopsService controller only on
         # OpenShift (gitops-operator@cf327714 cmd/main.go), so update.sh drops the
-        # CSV operators.coreos.com grant. Fail closed if it returns.
+        # CSV OLM/GitopsService grants. Wildcard groups include those APIs too.
         for r in mgr_cr.get("rules", []):
-            if "operators.coreos.com" in (r.get("apiGroups") or []):
-                fail(f"{ov}: manager ClusterRole must not grant operators.coreos.com (no-OLM package)")
+            if set(r.get("apiGroups") or []) & {"operators.coreos.com", "pipelines.openshift.io", "*"}:
+                fail(f"{ov}: manager ClusterRole must not grant OLM/GitopsService API groups (GKE package)")
 
         # GCP-1433: cleanup lists by selector and deletes each owned object; it
         # never uses collection delete. RBAC cannot label-scope list.

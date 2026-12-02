@@ -120,6 +120,14 @@ asynchronous ESO Secret readiness. Do not print Secret data.
   modify or delete standalone `ControllerConfiguration` objects.
   `overlays/global-fresh/` protects existing schemas via `mutation: ignore` +
   `deletion: detach` and declares no `depends-on` edges targeting it.
+- **Upstream Promoter duration validation:** The pinned ControllerConfiguration
+  schema permits strings that its typed reader cannot decode. Use Go durations
+  such as `5m`, not `5min`: an invalid `requeueDuration` in
+  `argocd/promoter-controller-configuration` can block operator reconciliation
+  even with operator-managed Promoter disabled. Correct invalid values through
+  the object's existing source owner; preserve standalone Promoter configuration.
+  This package creates no ControllerConfiguration object and leaves the upstream
+  schema unchanged; admission validation needs an upstream fix.
 - **Namespace RBAC:** `base/operator.yaml` keeps `get/list/watch/patch/update` on
   `namespaces` for tracking-label bookkeeping but removes `create`/`delete`.
   `argocd-operator@a213c171036a` only reads namespace objects and updates tracking
