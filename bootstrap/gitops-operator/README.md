@@ -102,24 +102,32 @@ must supply:
   drops `deletecollection`. Owned cleanup lists by the
   `argocd.argoproj.io/managed-by` selector and deletes each object
   (`deleteClusterResources`), which needs `list` and `delete`; RBAC cannot
-  restrict `list` by label.
-- **Server Secret/ConfigMap Scope (`GCP-1433`):** `gitops-argocd-server` keeps
-  cluster-wide `get`/`patch`/`delete` on Secrets and ConfigMaps (via the
-  retained wildcard rule under GCP-1429) but obtains `create`/`list`/`watch`/
-  `update` only from a namespaced Role/RoleBinding in `argocd`, matching the
-  legacy bootstrap install.
+  restrict `list` by label. The unused OpenShift `oauth.openshift.io`
+  OAuthClient write grant is also removed: the pinned operator makes no
+  OAuthClient API call, and the GKE target has no such API.
+- **Server Secret/ConfigMap and AppProject Scope (`GCP-1433`):**
+  `gitops-argocd-server` keeps cluster-wide `get`/`patch`/`delete` on Secrets
+  and ConfigMaps (via the retained wildcard rule under GCP-1429) but obtains
+  `create`/`list`/`watch`/`update` only from the namespaced
+  `gitops-argocd-server-local` Role/RoleBinding in `argocd`, matching the
+  legacy bootstrap install. That same Role carries `create`/`update` on
+  `appprojects` in `argocd`; AppProject writes are not cluster-wide.
 - **Privileged Identity Disposition (`GCP-1429`):** Scoped operator RBAC removes
   unqualified `bind`/`escalate` in favor of a `resourceNames`-bounded `bind` on
   `gitops-hcp-controller-local` and `gitops-argocd-server` (ClusterRoles) and
   the five operator-managed component Roles in `argocd` for instance `gitops`.
   Because the manager runs with `WATCH_NAMESPACE=""`, cluster-wide Secret access
   remains — direct reduction is not full isolation. `gitops-argocd-server` also
-  preserves the pinned operator's server-component rules, including
-  cluster-wide `get`/`patch`/`delete` on all resources. Replacing that set with
-  a finite list changes Argo CD server behavior and is a functionality and
-  authority decision tracked under `GCP-1429`, not silently assumed here.
+  preserves the pinned operator's broad cluster-wide `get`/`patch`/`delete`
+  server rule. Selected writes are namespaced as described above; replacing the
+  remaining broad rule with a finite list changes Argo CD server behavior and is
+  a functionality and authority decision tracked under `GCP-1429`, not silently
+  assumed here.
   Privileged identities remain governed by `GCP-1429` and checked against
-  `docs/privileged-controller-allowlist.yaml`.
+  `docs/privileged-controller-allowlist.yaml` for the active bootstrap and the
+  three public overlays. `check.sh` does not validate private target activation
+  policy (inputs appended outside this repository); the synthetic activation
+  composition is a composition check, not private target policy validation.
 - **Durable Records (Unchanged):**
   - Rehearsal record: [`docs/gitops-migration/gcp-1288/GCP-1288_LIFECYCLE_REHEARSAL.md`](../../docs/gitops-migration/gcp-1288/GCP-1288_LIFECYCLE_REHEARSAL.md)
   - Release validation & RBAC review: [`docs/gitops-migration/gcp-1286/`](../../docs/gitops-migration/gcp-1286/)

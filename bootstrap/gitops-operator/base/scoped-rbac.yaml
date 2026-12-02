@@ -31,8 +31,12 @@ rules:
     resources: ["secrets", "configmaps"]
     verbs: ["get", "patch", "delete"]
   - apiGroups: ["argoproj.io"]
-    resources: ["applications", "applicationsets", "appprojects"]
+    resources: ["applications", "applicationsets"]
     verbs: ["create", "get", "list", "watch", "update", "delete", "patch"]
+  # AppProject writes are namespaced to argocd by gitops-argocd-server-local.
+  - apiGroups: ["argoproj.io"]
+    resources: ["appprojects"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "list"]
@@ -55,13 +59,17 @@ subjects:
     name: gitops-argocd-server
     namespace: argocd
 ---
-# Namespaced Secret/ConfigMap writes for argocd-server. Deliberately not named
+# Namespaced server writes for argocd-server. Deliberately not named
 # "gitops-argocd-server": with SERVER_CLUSTER_ROLE set, the pinned operator
 # deletes its default namespaced Role/Binding of that name (reconcileRole).
+# This bootstrap-owned local name is static across targets and carries the
+# Secret/ConfigMap four verbs plus AppProject create/update in argocd,
+# matching legacy bootstrap/argocd install.yaml and the pinned namespaced
+# server policy (policyrule.go policyRuleForServer).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: gitops-argocd-server-secret-configmap
+  name: gitops-argocd-server-local
   namespace: argocd
   labels:
     app.kubernetes.io/part-of: gke-bootstrap
@@ -69,18 +77,21 @@ rules:
   - apiGroups: [""]
     resources: ["secrets", "configmaps"]
     verbs: ["create", "list", "watch", "update"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["appprojects"]
+    verbs: ["create", "update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: gitops-argocd-server-secret-configmap
+  name: gitops-argocd-server-local
   namespace: argocd
   labels:
     app.kubernetes.io/part-of: gke-bootstrap
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: gitops-argocd-server-secret-configmap
+  name: gitops-argocd-server-local
 subjects:
   - kind: ServiceAccount
     name: gitops-argocd-server

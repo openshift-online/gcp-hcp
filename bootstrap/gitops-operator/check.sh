@@ -109,7 +109,7 @@ def obj_id(d):
 upstream = load_one(os.path.join(op_dir, "UPSTREAM.yaml"))
 allowlist_doc = load_one(os.path.join(repo_root, "docs", "privileged-controller-allowlist.yaml"))
 allowed_images = set(upstream["allowedImages"])
-allowed_priv = {e["identity"] for e in allowlist_doc["entries"]}
+allowed_priv = {(e["kind"], e["identity"]) for e in allowlist_doc["entries"]}
 observed_priv = set()
 
 # A. Active bootstrap/ remains opt-in and unaffected.
@@ -166,9 +166,10 @@ def check_privileged_bindings(label, docs):
         if is_priv:
             for s in d.get("subjects") or []:
                 ident = f"{s.get('namespace', '')}/{s.get('name', '')}"
-                observed_priv.add(ident)
-                if ident not in allowed_priv:
-                    fail(f"{label}: unregistered privileged identity {ident} via {obj_id(d)} -> {rk}/{rn}")
+                key = (s.get("kind", ""), ident)
+                observed_priv.add(key)
+                if key not in allowed_priv:
+                    fail(f"{label}: unregistered privileged identity {s.get('kind', '')}:{ident} via {obj_id(d)} -> {rk}/{rn}")
 
 check_privileged_bindings("bootstrap-active", active_docs)
 
@@ -182,12 +183,27 @@ def rule_verbs(rule):
     return set(rule.get("verbs") or [])
 
 def binding_has_subject(binding, namespace, name):
-    return any(
-        s.get("kind") == "ServiceAccount"
-        and s.get("namespace") == namespace
-        and s.get("name") == name
-        for s in binding.get("subjects") or []
-    )
+    # Kubernetes authorizes a ServiceAccount under its canonical User name and
+    # the system:serviceaccounts[:<ns>] / system:authenticated groups. Match
+    # those inherited subjects so a separate binding cannot grant the SA verbs
+    # that the focused Secret/ConfigMap check below is meant to reject. This is
+    # deliberately limited to ServiceAccount-inherited identities, not a
+    # general RBAC aggregation simulator.
+    canonical_user = f"system:serviceaccount:{namespace}:{name}"
+    sa_groups = {
+        "system:serviceaccounts",
+        f"system:serviceaccounts:{namespace}",
+        "system:authenticated",
+    }
+    for s in binding.get("subjects") or []:
+        kind = s.get("kind")
+        if kind == "ServiceAccount" and s.get("namespace") == namespace and s.get("name") == name:
+            return True
+        if kind == "User" and s.get("name") == canonical_user:
+            return True
+        if kind == "Group" and s.get("name") in sa_groups:
+            return True
+    return False
 
 def resolve_role(docs, binding):
     ref = binding.get("roleRef") or {}
@@ -354,8 +370,10 @@ for ov in ("mc-region", "global", "global-fresh"):
         ):
             fail(f"{ov}: manager ClusterRole must retain list/delete on clusterrolebindings for owned cleanup")
 
-    # GCP-1433: argocd-server Secret/ConfigMap create/list/watch/update must be
-    # namespaced to argocd; only cluster-wide get/patch/delete may remain.
+    # GCP-1433: argocd-server Secret/ConfigMap create/list/watch/update and
+    # AppProject create/update must be namespaced to argocd; only cluster-wide
+    # get/patch/delete may remain. Both live on the bootstrap-owned
+    # gitops-argocd-server-local Role/Binding.
     server_cr = next((d for d in docs if d.get("kind") == "ClusterRole" and d["metadata"]["name"] == "gitops-argocd-server"), None)
     if not server_cr:
         fail(f"{ov}: missing gitops-argocd-server ClusterRole")
@@ -377,22 +395,46 @@ for ov in ("mc-region", "global", "global-fresh"):
         cluster_scope = b["kind"] == "ClusterRoleBinding" and role["kind"] == "ClusterRole"
         scope = "cluster" if cluster_scope else b["metadata"].get("namespace")
         for r in role.get("rules") or []:
+            # A resourceNames-restricted rule never authorizes create and only
+            # authorizes list/watch/update for the named objects. It still
+            # counts for the outside-argocd guard, but it cannot satisfy an
+            # unrestricted required verb.
+            restricted = bool(r.get("resourceNames"))
             for resource in ("secrets", "configmaps"):
                 if rule_matches(r, "", resource):
                     for v in rule_verbs(r) & {"create", "list", "watch", "update", "*"}:
-                        effective.append((scope, resource, v))
-    outside = sorted({(scope, resource, v) for scope, resource, v in effective if scope != "argocd"})
+                        effective.append((scope, resource, v, restricted))
+            if rule_matches(r, "argoproj.io", "appprojects"):
+                for v in rule_verbs(r) & {"create", "update", "*"}:
+                    effective.append((scope, "appprojects", v, restricted))
+    outside = sorted({
+        (scope, resource, v) for scope, resource, v, _ in effective
+        if resource in ("secrets", "configmaps") and scope != "argocd"
+    })
     if outside:
         fail(f"{ov}: server SA obtains Secret/ConfigMap verbs outside argocd: {outside}")
     missing = {
         resource: sorted({"create", "list", "watch", "update"} - {
-            v for scope, target, v in effective if scope == "argocd" and target == resource
+            v for scope, target, v, restricted in effective
+            if scope == "argocd" and target == resource and not restricted
         })
         for resource in ("secrets", "configmaps")
     }
     missing = {resource: verbs for resource, verbs in missing.items() if verbs}
     if missing:
         fail(f"{ov}: server SA missing namespaced argocd Secret/ConfigMap verbs: {missing}")
+    appprojects_outside = sorted({
+        (scope, v) for scope, resource, v, _ in effective
+        if resource == "appprojects" and scope != "argocd"
+    })
+    if appprojects_outside:
+        fail(f"{ov}: server SA obtains AppProject create/update outside argocd: {appprojects_outside}")
+    appprojects_missing = sorted({"create", "update"} - {
+        v for scope, resource, v, restricted in effective
+        if resource == "appprojects" and scope == "argocd" and not restricted
+    })
+    if appprojects_missing:
+        fail(f"{ov}: server SA missing namespaced argocd AppProject verbs: {appprojects_missing}")
     if any(d.get("kind") == "Role" and d["metadata"].get("namespace") == "argocd" and d["metadata"]["name"] == "gitops-argocd-server" for d in docs):
         fail(f"{ov}: namespaced server Role must not use the operator-managed name gitops-argocd-server")
 
@@ -507,7 +549,7 @@ for ov in ("mc-region", "global", "global-fresh"):
 # identity must be bound in a checked render, and an identity managed outside
 # this repository must not appear in one.
 for entry in allowlist_doc["entries"]:
-    seen = entry["identity"] in observed_priv
+    seen = (entry["kind"], entry["identity"]) in observed_priv
     if entry["inRepo"] and not seen:
         fail(f"allowlist: inRepo entry {entry['identity']} is not bound in any checked render")
     if not entry["inRepo"] and seen:

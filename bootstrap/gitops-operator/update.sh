@@ -201,6 +201,11 @@ for r in csv["spec"]["install"]["spec"]["clusterPermissions"][0]["rules"]:
             "verbs": ["get", "list", "watch", "patch", "update"],
         })
         continue
+    # The GKE target has no OpenShift OAuth API, and argocd-operator@a213c171036a
+    # has no OAuthClient API call (the CSV grant comes from a kubebuilder marker).
+    # Drop the unused write grant with the rest of the GKE scoping.
+    if r.get("apiGroups") == ["oauth.openshift.io"] and "oauthclients" in r.get("resources", []):
+        continue
     # The pinned manager never mints service account tokens: argocd-operator@
     # a213c171036a has no CreateToken/TokenRequest call (only deletion of
     # TokenRequest-created legacy secrets). Drop the unused create grant while
