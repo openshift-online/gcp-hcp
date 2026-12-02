@@ -63,7 +63,9 @@ Provide an interim, minimal sign-up service intended for selected internal Red H
 * ArgoCD deploys the service behind the shared regional Gateway.
 * `signup-notify` sends best-effort email after activation. Failure is logged, not retried, and does not affect sign-up.
 
-### Operator recovery for mistaken or abusive grants
+### General operator deletion of Gecko RoleBindings
+
+`delete-gecko-rolebinding` is a general-purpose operator process for deleting a specified Gecko RoleBinding, regardless of whether it was created by sign-up, delegation or another authorized path. Correcting a sign-up grant is one use case, not a restriction on its scope.
 
 **Implementation status:** The new regional, PAM-gated `delete-gecko-rolebinding` workflow and executor RBAC changes for [GCP-1503](https://redhat.atlassian.net/browse/GCP-1503) are being implemented separately in `gcp-hcp-infra`. The following is the intended recovery path, not a claim that it is deployed or live-verified. Confirm deployment of the dedicated workflow, executor RBAC and PAM gating in the target region before use. The existing generic `delete` and `activate-project` workflows remain unchanged.
 
