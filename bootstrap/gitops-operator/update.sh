@@ -58,6 +58,22 @@ for t in yq jq python3; do require_tool "$t"; done
 [[ ($FETCH -eq 1 && -z "$BUNDLE_DIR") || ($FETCH -eq 0 && -n "$BUNDLE_DIR") ]] \
   || die "pass exactly one of --bundle-dir DIR or --fetch"
 
+# Reject aliases of generated outputs before regeneration or fetching starts.
+if [[ -n "$SHARED_CRDS_OUT" ]]; then
+  python3 - "$SCRIPT_DIR" "$SHARED_CRDS_OUT" <<'PY'
+from pathlib import Path
+import sys
+
+root, output = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
+for name in ("base/crds.yaml", "base/operator.yaml",
+             "components/promoter-controller-config-crd/crd.yaml"):
+    generated = (root / name).resolve()
+    if output == generated or (output.exists() and generated.exists()
+                               and output.samefile(generated)):
+        sys.exit(f"update.sh: --shared-crds-out must not overwrite {name}")
+PY
+fi
+
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
