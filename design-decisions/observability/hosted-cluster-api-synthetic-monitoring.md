@@ -206,10 +206,10 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
 * **Per-cluster API down (page):** one alert per (`_id`, `path`), suppressed for silenced and limited-support clusters, and while the MC-wide condition holds:
   ```promql
   (ELIGIBLE == 0)
-    unless on() (sum(ELIGIBLE == bool 0) / count(ELIGIBLE) > 0.5 and count(ELIGIBLE) >= 3)
+    unless on() (sum(ELIGIBLE == bool 0) / count(ELIGIBLE) > 0.5 and count(count by (cluster_id) (ELIGIBLE)) >= 3)
   ```
   The condition duration is 60s, effectively two consecutive failed probes. A missing load balancer is an `api_up == 0` and pages through the same alert.
-* **MC-wide probe failure (page, once):** `sum(ELIGIBLE == bool 0) / count(ELIGIBLE) > 0.5 and count(ELIGIBLE) >= 3`. This points at the prober, the egress path or the MC rather than individual clusters. Per-cluster pages are inhibited while it holds, so the diagnose agent and on-call get one alert, not up to 100 per path. The page and its inhibition use the same eligible set, so silenced clusters can't trigger it or dilute it. It counts (cluster, path) pairs, so a PublicAndPrivate cluster counts twice, and at least 3 monitored paths are needed.
+* **MC-wide probe failure (page, once):** `sum(ELIGIBLE == bool 0) / count(ELIGIBLE) > 0.5 and count(count by (cluster_id) (ELIGIBLE)) >= 3`. This points at the prober, the egress path or the MC rather than individual clusters. Per-cluster pages are inhibited while it holds, so the diagnose agent and on-call get one alert, not up to 100 per path. The page and its inhibition use the same eligible set, so silenced clusters can't trigger it or dilute it. The ratio counts (cluster, path) series, so a PublicAndPrivate cluster counts twice, and at least 3 distinct clusters must be monitored; with fewer, one cluster being down (both of its paths) could otherwise look like an MC-wide failure and suppress its own page. The inhibition is part of the per-cluster query, so disabling the MC-wide policy does not lift it.
 * **Eligibility telemetry missing (ticket/warning):** a probed cluster with no `hcp:cluster:alertable` series, meaning the join data is stale or the recording rule stopped:
   ```promql
   label_replace(max by (cluster_id) (present_over_time(UP[10m])), "_id", "$1", "cluster_id", "(.*)")
@@ -312,7 +312,7 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
 
 * **Scalability**:
   * Per run: one paginated forwarding-rules list call and one paginated HostedCluster list call per prober, and one TLS connection per cluster (a second only if the hostname has to be learned from the certificate, cached per function instance).
-  * Probes run in parallel, each bounded by the 5s hard deadline. Three clusters took about 25 ms each; 100 clusters stays well inside the 30s function timeout.
+  * Probes run in parallel, at most 40 in flight at once, each bounded by the 5s hard deadline. Three clusters took about 25 ms each; 100 clusters stays well inside the 30s function timeout.
   * The prober egress subnet needs only a few IPs (a /26 suffices).
   * Limits: 1,000 simultaneously open alerts per policy (one policy set per MC); 30 labels per custom metric; 200k active series per custom metric on `global`.
 * **Observability**:
