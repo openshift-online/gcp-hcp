@@ -111,7 +111,8 @@ must supply:
   `create`/`list`/`watch`/`update` only from the namespaced
   `gitops-argocd-server-local` Role/RoleBinding in `argocd`, matching the
   legacy bootstrap install. That same Role carries `create`/`update` on
-  `appprojects` in `argocd`; AppProject writes are not cluster-wide.
+  `appprojects` in `argocd`; those two verbs are namespaced. Existing
+  cluster-wide reads and `patch`/`delete` access remain under `GCP-1429`.
 - **Privileged Identity Disposition (`GCP-1429`):** Scoped operator RBAC removes
   unqualified `bind`/`escalate` in favor of a `resourceNames`-bounded `bind` on
   `gitops-hcp-controller-local` and `gitops-argocd-server` (ClusterRoles) and
