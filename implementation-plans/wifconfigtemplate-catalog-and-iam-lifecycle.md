@@ -10,7 +10,7 @@ cluster receives authority to administer customer IAM.
 
 **Delivery stage:** Plan 1 of 2, required for **Private Preview** under
 [GCP-944](https://redhat.atlassian.net/browse/GCP-944). This is a production
-integration plan informed by a completed POC, not a declaration of readiness.
+integration plan, not a declaration of readiness.
 It limits allowed operations using custom roles and exact identity bindings;
 project-level grants remain where required, without per-installation resource isolation.
 
@@ -21,27 +21,13 @@ Plan 1 does not depend on its naming or condition-capability changes.
 **Repositories:** Gecko, gcp-hcp-ctl, gcp-hcp-infra; HyperShift for worker identity
 compatibility and any runtime fixes explicitly identified during integration.
 
-### Delivery status and tracking
-
-Integration status recorded **2026-11-25**; authorization scope updated **2026-11-26**:
-
-| Story | Work packages | Status / evidence |
-|---|---|---|
-| [GCP-1505](https://redhat.atlassian.net/browse/GCP-1505) | WP1–3: inventory, API/storage, catalog/application API | [Inventory](../experiments/wifconfigtemplate-integration-inventory/README.md) retained; generic correctness merged in [gecko#690](https://github.com/openshift-online/gecko/pull/690); catalog API in review in [gecko#692](https://github.com/openshift-online/gecko/pull/692) |
-| [GCP-1506](https://redhat.atlassian.net/browse/GCP-1506) | WP4/5/9/10: authenticated catalog reads (exemption; Cedar in GCP-1406), packaging, discovery/dispatch, dependencies | Planned |
-| [GCP-1507](https://redhat.atlassian.net/browse/GCP-1507) | WP6–8: CLI lifecycle, requirements publishers, runtime compatibility | Planned |
-| [GCP-1508](https://redhat.atlassian.net/browse/GCP-1508) | WP11: operations, IAM review and representative E2E | Planned |
-
-Integration added `ingress-op` as a seventh component and canonicalized the digest
-encoding. The current baseline is specified in §§1–2; historical changes and test
-evidence are in the inventory.
-
 ### Reading guide
 
 - **Requirements:** scope, design constraints and implementation details below.
 - **Delivery and acceptance:** work packages, validation and completion criteria.
 - **Open decisions:** the risks table identifies dispositions required before use.
-- **Historical evidence:** the inventory contains POC sources, observations and limits.
+- **Evidence and limits:** the inventory records the permission research, observed
+  behavior and storage acceptance evidence referenced below.
 
 ### Design references
 
@@ -63,14 +49,6 @@ with current owning-repository APIs rather than reproducing superseded mechanism
 Platform Terraform/GitOps ownership remains unchanged. The CLI workflow described
 here is explicitly customer-owned installation IAM/networking, not another platform
 infrastructure reconciler or authority to edit platform Terraform resources.
-
-## POC source and evidence boundary
-
-The [inventory](../experiments/wifconfigtemplate-integration-inventory/README.md#poc-sources)
-contains immutable Gecko/CLI source references, the commit integration map,
-[observed results and limits](../experiments/wifconfigtemplate-integration-inventory/README.md#poc-results-and-limits),
-and backend test evidence. These are inputs for reviewed integration, not a
-production-ready branch merge or authorization to replay historical cloud operations.
 
 ## Scope and non-goals
 
@@ -155,16 +133,15 @@ Go `encoding/json` output of the spec with verification omitted, enveloped as
 object key sorts alphabetically; metadata and boundary name are excluded.
 Canonicalize on a copy: sort required components, account/role names, subjects,
 permissions, WIF refs, actAs members, and role bindings by account/role key.
-The integrated protocol replaces the POC's fixed declaration-order encoding so
-the digest depends only on contract content, never on Go struct field order at
+The digest depends only on contract content, never on Go struct field order at
 any nesting level. This is **not RFC 8785**. Retain golden vectors and prove
 list reordering, struct reordering and verification changes do not alter the
 digest. Adding a spec field cannot silently change its digest participation.
 
-Reviewed executable baseline digest (integrated, seven-component):
+Reviewed executable baseline digest (seven-component):
 `sha256:63975f7b264368634bc10a4bff7474142492e833257578a42c912d57336f2971`,
-pinned in Gecko API and Helm tests. The historical POC digest is retained in the
-[inventory](../experiments/wifconfigtemplate-integration-inventory/README.md#integration-outcome).
+pinned in Gecko API and Helm tests and reproduced independently by the
+gcp-hcp-ctl catalog client.
 
 Before first publication, the new reference fields were expanded from `*Ref`/`*Refs`
 to `*Reference`/`*References`, including executable IAM keys. This reviewed digest
@@ -238,8 +215,8 @@ discovered release because IAM cannot yet be resolved.
 - Read a complete template snapshot. Read errors/invalid snapshots preserve pins
   and block destructive catalog aging; upstream discovery failure preserves the
   last complete source snapshot. The independent eligibility loop must still
-  observe verification changes. POC intervals were 30-second eligibility and
-  15-minute upstream discovery; expose/document production settings deliberately.
+  observe verification changes. Expose and document production reconciliation
+  intervals deliberately.
 - Channel default availability is tied to its exact install-default Version and
   membership. No implicit alternative default. Discovery minimum, install default
   and automatic fleet authorization are separate controls.
@@ -268,7 +245,7 @@ spec:
 
 Application history is alongside, not inside, immutable workloadIdentity.
 Bind it to immutable project/infra/WIF/component/worker identity. Entries are
-append-only, immutable and keyed by boundary name; the POC limit is 1–128.
+append-only, immutable and keyed by boundary name; the limit is 1–128.
 Reject duplicate/conflicting refs and any edit/removal/parent clearing across
 PUT/PATCH/apply/conversion paths. Unchanged retained entries remain valid after
 verification revocation or Version aging, without fresh eligibility reads.
@@ -277,7 +254,8 @@ or equal executable digest alone does not cover a different name/UID reference.
 
 Keep storage fields additive/optional for compatibility, but **do not make omission
 a fresh-install dispatch exemption**. No legacy-migration or opt-out field is part
-of the design. Existing non-POC fleets need a separately agreed migration strategy;
+of the design. Existing fleets predating this design need a separately agreed
+migration strategy;
 do not activate new-use gates over such a fleet and silently add exemptions.
 
 Cluster and NodePool public `status.iamRequirements` project committed dispatched
@@ -289,10 +267,10 @@ Complete requires proven receipt/observation identities and explicit non-progres
 feedback; missing/Unknown/progressing observations or desired work absent from
 receipts yield Incomplete. Refresh time is controller reconciliation time, **not**
 cloud verification time or transport-feedback freshness. The CLI requires Complete,
-matching UID/generation, no future timestamp, bounded age (POC: 15 minutes), a
+matching UID/generation, no future timestamp, bounded age (15 minutes), a
 complete related NodePool inventory and a fresh re-read before writing.
 
-POC history entries are also conservatively retained even when their original
+History entries are conservatively retained even when their original
 Version has aged out. History is not itself proof of a running component, but
 retaining its permissions avoids unsafe narrowing.
 
@@ -331,7 +309,6 @@ eliminated. Before flipping shared verification, the operator inspects current
 Cluster/NodePool requirements and upgrade conditions as described in §12. This
 inspection supports impact assessment, not hard closure: uncommitted preparation
 may start after the read, status may lag, and committed work is not cancelled.
-The POC's single-writer window must not be treated as the production boundary.
 Do not add a second readiness flag, cross-resource lock or revocation-side fence in this
 protocol version; a hard transactional boundary is an explicit future protocol
 change with its own acceptance.
@@ -359,8 +336,8 @@ HC/CVO advertisement is required for the chosen live control-plane target.
 **Maintenance is not an execution hold for customer requests.** Opening shared
 verification can release retained requests with existing assertions, even when
 new assertion writes are disabled. Before changing eligibility, assess affected
-consumers and critical overrides using the §12 inspection workflow. The POC's
-single-writer window and automatic exclusions are not production holds.
+consumers and critical overrides using the §12 inspection workflow. Automatic
+exclusions are not production holds.
 
 ### 6. Public PATCH, integer fidelity and persistence safety
 
@@ -383,10 +360,9 @@ Port the generic Orlop fixes as shared correctness work, not CLI-only workaround
 - Storage Update must atomically enforce the fetched revision on every supported
   backend. Test a real concurrent stale writer; snapshot or failed JSONPatch `test`
   checks alone do not prove storage concurrency safety.
-- POC bounded JSONPatch copy amplification to 3 MiB and rejected negative indices.
-  Define request-body/operation-count limits and regression-test existing PUT/merge
-  private-field/identity preservation during integration; the POC did not repair
-  every legacy update edge case.
+- Bound JSONPatch copy amplification (3 MiB) and reject negative indices.
+  Define request-body/operation-count limits and regression-test existing
+  PUT/merge private-field/identity preservation during integration.
 
 The [storage acceptance matrix](../experiments/wifconfigtemplate-integration-inventory/README.md#storage-acceptance-matrix)
 records delivered Postgres CAS and selector LIST/watch fixes, including historical
@@ -579,7 +555,7 @@ simply omit the realm check or accept arbitrary 404s.
 
 ### 10. Release comparison bridge
 
-Port comparison-only support if still needed on the target baseline. The POC follows
+Port comparison-only support if still needed on the target baseline. Follow
 pinned HyperShift's 5.x → 4.(23+x) logical comparison mapping for order/skew/next minor,
 preserving patch/prerelease/build details and failing closed on unsupported majors
 or overflow. **Never normalize stored release names, payloads, graph membership,
@@ -603,15 +579,14 @@ App-specific catalog/chart code belongs in Gecko; environment Argo/Endpoints and
 monitoring wiring belongs in gcp-hcp-infra. GitOps is the catalog authority, with
 opt-in entries unverified and `iamApplications.enabled:false` by default.
 
-The POC chart renders all boundaries from one baseline file. **Do not edit that
+The chart renders all boundaries from one baseline file. **Do not edit that
 file to introduce a genuinely different future contract at an existing boundary.**
 Extend packaging to retain per-boundary immutable contract assets before permission
 sets diverge; test old manifests/digests remain identical. API deletion is initially
 denied; manifests use deliberate retention rather than prune/delete/recreate.
-That published chart file is now the baseline authority. Its historical header
-still mentions the removed experiment-path source; correct that provenance comment
-during WP4 integration without changing the immutable published contract contents
-or rewriting the archived POC commit.
+That published chart file is the baseline authority. Correct its stale
+provenance comment during WP4 integration without changing the immutable
+published contract contents.
 
 **Interim access — GCP-1506.** Add the Orlop
 `authorization-exempt-verbs: get,list` marker to WIFConfigTemplate, matching
@@ -657,8 +632,8 @@ before every nominally catalog/API-only change. `ApplyOutOfSyncOnly=true` preven
 reapply of an unchanged Job, **not replay of a changed Job**. Preserve storage and
 pruning safeguards; execute real schema migrations only through an explicit plan.
 
-The POC enabled a ninth NodePool-upgrade Deployment only in personal dev. Check
-actual rollout inventory rather than assuming that controller exists or deploying
+The ninth NodePool-upgrade Deployment is not generally deployed. Check actual
+rollout inventory rather than assuming that controller exists or deploying
 every monolithic-image consumer. Before broader promotion remove its unnecessary
 NodePool main-resource patch verb and replace broad DNS egress with reviewed cluster-
 specific access; retain only required status writes and API/DNS connectivity.
@@ -685,7 +660,7 @@ Use public projections rather than private-receipt inspection as the supported
 workflow. Reuse condition semantics; installation `IAMPermissionsReady` describes
 running-target readiness, not permission to cancel or pause dispatch.
 
-POC condition/log samples are not production alerting. Add bounded-label metrics
+Sample condition/log output is not production alerting. Add bounded-label metrics
 for availability/missing status, transitions, refresh/source failures, last successful
 reconciliation and blocked prerequisites. Remove series when catalog objects age out;
 do not use customer IDs, UIDs or contract digests as unbounded labels.
@@ -701,7 +676,7 @@ and safe partial-outcome recovery. No alert remediation may automatically widen 
 ## Delivery work packages
 
 Each work package needs owning-repository review, focused tests and acceptance;
-production completion follows the team DoD, not the fact a POC branch exists.
+production completion follows the team DoD.
 None of these packages requires the prefix/naming work in Plan 2. Any prerequisite
 HyperShift change here concerns existing worker-account acceptance or supported
 runtime behavior, not new resource-prefix inputs or component renaming.
@@ -740,11 +715,10 @@ prerequisite for the interim authenticated-read access in WP4.
 | Permission model documented for customer review | GCP-1507 customer documentation; GCP-1508 validates published guidance |
 | Production-readiness dispositions | GCP-1505–1508, according to the risks table |
 
-The worker-email fix was CRD/schema-only in the POC. Integration must deliberately
+The worker-email fix is CRD/schema-only. Integration must deliberately
 carry that behavior in the normal HyperShift source/CRD distribution, preserve
 conversion CA information and avoid an accidental operator rollout just to update
-schema. Temporary personal-dev source/annotation freezes are operational safeguards,
-not product configuration to copy into shared defaults.
+schema.
 
 ## Validation and acceptance
 
@@ -832,11 +806,11 @@ the corresponding production use:
 |---|---|
 | Catalog authorization transition | GCP-1506 deliberately supplies the authenticated-read exemption. GCP-1406 owns Cedar grants and coordinated exemption removal with effective-access verification; it does not block interim catalog access. |
 | Single-baseline chart | Support immutable distinct boundary content before publishing different permission requirements |
-| Pending-intent requirements | Document safe withdraw/apply/resubmit or implement conservative unchanged-intent recovery; do not claim POC proved it |
+| Pending-intent requirements | Document safe withdraw/apply/resubmit or implement conservative unchanged-intent recovery |
 | Original Version aging | Stable realm identity or supported reference retention; no weakening of teardown realm proof |
 | Shared eligibility | Define fleet rollout/protection policy and validate the §12 inspection workflow (WP7 publishers; WP11 runbooks/tests). Visibility, closed write gates and maintenance exclusions are not execution holds |
 | Worker/account semantics | Upstream schema acceptance, exact SA propagation and bounded replacement supported; no default-SA creation/deletion |
-| Cleanup handoffs | Narrow absent-firewall recovery delivered in POC; present adopted-rule mismatch and standalone last-pool PDB behavior remain explicit |
+| Cleanup handoffs | Narrow absent-firewall recovery specified; present adopted-rule mismatch and standalone last-pool PDB behavior remain explicit |
 | Role support/security boundaries | Review TESTING permissions, optional feature coverage and broad project-role/shared-SA exposure; naming isolation separate |
 | Controller promotion | Remove excess main NodePool patch and broad DNS egress; verify endpoint/DNS configuration and readiness |
 | Validation depth | Finish functional/failure/restart/observability coverage rather than equate one upgrade with full runtime authorization proof |
@@ -846,7 +820,7 @@ module/CLI builds, compatible GitOps rollout with all consumers gated, supported
 backend concurrency guarantees, real required functional/upgrade/cleanup proof,
 monitored operations and user-facing recovery documentation. Jira/story status,
 stage deployment and human approvals follow the team's Definition of Done.
-Published POC branches and AI-review approvals alone do not satisfy those gates.
+Published branches and AI-review approvals alone do not satisfy those gates.
 
 ## Relationship to resource-name-prefix conditions
 
