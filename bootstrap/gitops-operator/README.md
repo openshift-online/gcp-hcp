@@ -66,10 +66,16 @@ must supply:
 
 ### Pull-secret preflight (before the manager starts)
 
-The operator copies labeled source Secrets from `gitops-operator` into `argocd`
-and attaches only copies it controls to operand ServiceAccounts
-(`argocd-operator@a213c171036a`, `controllers/argocd/secret.go`). Two runtime
-conditions cannot be expressed here; check them under the existing
+The operator can copy labeled source Secrets into any reconciled ArgoCD instance
+namespace except `gitops-operator` itself, and attaches only copies it controls to
+operand ServiceAccounts (`argocd-operator@a213c171036a`, `secret.go`).
+`WATCH_NAMESPACE=""` watches cluster-wide; `ARGOCD_CLUSTER_CONFIG_NAMESPACES`
+does not restrict copying. The intended single instance in `argocd` is a
+deployment convention. Inventory checks do not enforce future destinations;
+an `argocd`-only credential boundary remains an activation decision, not a
+guarantee this package provides.
+
+Two runtime conditions cannot be expressed here; check them under the existing
 activation/handoff protocol:
 
 1. **Source.** After the ExternalSecret reports ready, the resulting

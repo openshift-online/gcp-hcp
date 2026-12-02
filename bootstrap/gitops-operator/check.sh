@@ -316,25 +316,31 @@ for ov in ("mc-region", "global", "global-fresh"):
         if bind_rules != expected_bind:
             fail(f"{ov}: manager ClusterRole bind rules mismatch: {bind_rules}")
         promoter_write_verbs = {"create", "update", "patch", "delete", "deletecollection", "*"}
+        # The pinned CRD serves /status; finalizer updates use the root object.
+        # rule_matches resolves "*" and "*/<subresource>" patterns as well as
+        # literal names, so effective selection must use it here too.
+        cc_targets = (
+            "controllerconfigurations",
+            "controllerconfigurations/status",
+            "controllerconfigurations/finalizers",
+        )
         cc_rules = []
         for r in mgr_cr.get("rules", []):
-            groups = set(r.get("apiGroups") or [])
             resources = r.get("resources") or []
-            if not (groups & {"promoter.argoproj.io", "*"}):
-                continue
-            # Kubernetes treats a wildcard API group or resource as matching
-            # controllerconfigurations, so include those rules in both the
-            # write-verb check and the exact-shape comparison.
-            cc_resources = [
-                res for res in resources
-                if res == "controllerconfigurations" or res.startswith("controllerconfigurations/")
-            ]
-            if "*" not in resources and not cc_resources:
+            effective = [t for t in cc_targets if rule_matches(r, "promoter.argoproj.io", t)]
+            literal_cc = bool(set(r.get("apiGroups") or []) & {"promoter.argoproj.io", "*"}) and any(
+                res == "controllerconfigurations" or res.startswith("controllerconfigurations/")
+                for res in resources
+            )
+            if not effective and not literal_cc:
                 continue
             bad_v = set(r.get("verbs") or []) & promoter_write_verbs
             if bad_v:
-                fail(f"{ov}: manager ClusterRole must not grant write verbs {sorted(bad_v)} on controllerconfigurations")
-            if cc_resources:
+                fail(f"{ov}: manager ClusterRole must not grant write verbs {sorted(bad_v)} on controllerconfigurations via {effective}")
+            # The exact-shape comparison stays limited to rules that name the
+            # ControllerConfiguration resources literally. The shipped
+            # read-only resources:["*"] rule is broad but grants no writes.
+            if literal_cc:
                 cc_rules.append(r)
         expected_cc = [{
             "apiGroups": ["promoter.argoproj.io"],

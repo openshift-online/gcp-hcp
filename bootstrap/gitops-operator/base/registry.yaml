@@ -1,7 +1,8 @@
 # Registry pull secret for the operator namespace.
-# The operator propagates Secrets labeled
-# operator.argoproj.io/propagate-image-pull-secret=true into managed Argo CD
-# instance namespaces (argocd).
+# operator.argoproj.io/propagate-image-pull-secret=true permits copying into
+# reconciled Argo CD instance namespaces, not only argocd. WATCH_NAMESPACE=""
+# watches cluster-wide; ARGOCD_CLUSTER_CONFIG_NAMESPACES is not a copy allowlist.
+# See README.md for the intended single-instance scope and its limits.
 #
 # Runtime preconditions (one labeled source; target absent or this instance's
 # owned copy) are documented in README.md "Pull-secret preflight".
