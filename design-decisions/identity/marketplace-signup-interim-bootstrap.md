@@ -20,6 +20,7 @@ Provide an interim, minimal sign-up service intended for selected internal Red H
 - **Assumptions**:
   - Private Preview participants are selected internal Red Hat teams
   - The GCP Marketplace Integration via the Entitlement Gateway will eventually provide the customer's identity and target GCP project ID, making this service redundant
+  - *Correction (2026-12-02):* the procurement integration will supply the customer's identity and target GCP project **number**, not the project ID — the entitlement's `consumers[].project` is formatted `projects/<project number>`, and the platform has no permission to resolve number → ID on customer projects. Customer-project namespaces therefore move to the project number; see [Customer Project Namespaces by Project Number](../../implementation-plans/customer-project-namespaces-by-project-number.md).
 
 ## Alternatives Considered
 
