@@ -146,6 +146,11 @@ def is_privileged_rule(rule):
 def check_privileged_bindings(label, docs):
     priv_roles = {"cluster-admin"}
     for d in docs:
+        # The aggregation controller fills these rules after deployment;
+        # reject unsupported inputs rather than trusting an empty rules list.
+        if d.get("kind") == "ClusterRole" and "aggregationRule" in d:
+            fail(f"{label}: aggregated ClusterRole {d['metadata'].get('name')} is unsupported")
+            continue
         if d.get("kind") in ("ClusterRole", "Role"):
             for r in d.get("rules") or []:
                 if is_privileged_rule(r):
@@ -362,11 +367,13 @@ for ov in ("mc-region", "global", "global-fresh"):
 
         # No-OLM package: the pinned manager registers the OLM scheme only when
         # the API exists and enables the GitopsService controller only on
-        # OpenShift (gitops-operator@cf327714 cmd/main.go), so update.sh drops the
-        # CSV OLM/GitopsService grants. Wildcard groups include those APIs too.
+        # OpenShift (gitops-operator@cf327714 cmd/main.go). The OpenShift Apps
+        # grant exists only because of a marker on that OpenShift-only
+        # controller, so update.sh drops it too. Wildcard groups include those
+        # APIs.
         for r in mgr_cr.get("rules", []):
-            if set(r.get("apiGroups") or []) & {"operators.coreos.com", "pipelines.openshift.io", "*"}:
-                fail(f"{ov}: manager ClusterRole must not grant OLM/GitopsService API groups (GKE package)")
+            if set(r.get("apiGroups") or []) & {"operators.coreos.com", "pipelines.openshift.io", "apps.openshift.io", "*"}:
+                fail(f"{ov}: manager ClusterRole must not grant OLM/GitopsService/OpenShift Apps API groups (GKE package)")
 
         # GCP-1433: cleanup lists by selector and deletes each owned object; it
         # never uses collection delete. RBAC cannot label-scope list.
@@ -378,6 +385,9 @@ for ov in ("mc-region", "global", "global-fresh"):
             r.get("apiGroups") == ["rbac.authorization.k8s.io"]
             and "clusterrolebindings" in (r.get("resources") or [])
             and {"list", "delete"} <= rule_verbs(r)
+            # A resourceNames-restricted rule cannot authorize the
+            # label-selector List used by owned cleanup.
+            and not r.get("resourceNames")
             for r in mgr_cr.get("rules", [])
         ):
             fail(f"{ov}: manager ClusterRole must retain list/delete on clusterrolebindings for owned cleanup")

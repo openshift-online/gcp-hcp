@@ -120,6 +120,12 @@ asynchronous ESO Secret readiness. Do not print Secret data.
   modify or delete standalone `ControllerConfiguration` objects.
   `overlays/global-fresh/` protects existing schemas via `mutation: ignore` +
   `deletion: detach` and declares no `depends-on` edges targeting it.
+  Before handoff, inspect `argocd/promoter-controller-configuration`. If its
+  `app.kubernetes.io/managed-by` label equals `gitops` (the ArgoCD CR name), STOP
+  for its existing source owner to resolve: the disabled Promoter path attempts
+  deletion, which this read-only role denies. This is the pinned helper's label
+  test, not proof of controlling ownership. Preserve standalone Promoter
+  configuration; do not add delete access.
 - **Upstream Promoter duration validation:** The pinned ControllerConfiguration
   schema permits strings that its typed reader cannot decode. Use Go durations
   such as `5m`, not `5min`: an invalid `requeueDuration` in
@@ -141,7 +147,11 @@ asynchronous ESO Secret readiness. Do not print Secret data.
   (`deleteClusterResources`), which needs `list` and `delete`; RBAC cannot
   restrict `list` by label. The unused OpenShift `oauth.openshift.io`
   OAuthClient write grant is also removed: the pinned operator makes no
-  OAuthClient API call, and the GKE target has no such API.
+  OAuthClient API call, and the GKE target has no such API. The
+  `apps.openshift.io` wildcard write grant is removed for the same reason: its
+  only source is a kubebuilder marker on the OpenShift-only GitopsService
+  controller, which this package never starts, and GKE does not serve that
+  group.
 - **Server Secret/ConfigMap and AppProject Scope (`GCP-1433`):**
   `gitops-argocd-server` keeps cluster-wide `get`/`patch`/`delete` on Secrets
   and ConfigMaps (via the retained wildcard rule under GCP-1429) but obtains
