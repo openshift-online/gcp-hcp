@@ -63,6 +63,32 @@ Provide an interim, minimal sign-up service intended for selected internal Red H
 * ArgoCD deploys the service behind the shared regional Gateway.
 * `signup-notify` sends best-effort email after activation. Failure is logged, not retried, and does not affect sign-up.
 
+### General operator deletion of Gecko RoleBindings
+
+`delete-gecko-rolebinding` is a general-purpose operator process for deleting a specified Gecko RoleBinding, regardless of whether it was created by sign-up, delegation or another authorized path. Correcting a sign-up grant is one use case, not a restriction on its scope.
+
+Operators use the regional, PAM-gated `delete-gecko-rolebinding` workflow to delete a specified Gecko RoleBinding. Invocation requires an approved PAM grant, and the workflow executor requires permission to delete Gecko RoleBindings through the private aggregated API. The existing generic `delete` and `activate-project` workflows remain unchanged.
+
+1. Identify the exact Gecko RoleBinding, its subject and role, and the Gecko logical project ID. Select the regional infrastructure project and workflow location that serve it; these are distinct from the customer's project ID. Where RoleBinding replication is enabled, use the configured write/leader region rather than a read-only follower.
+2. Request a justified, time-bounded grant from that regional project's `workflows-invoker` PAM entitlement and wait for approval by another eligible approver. Follow the [PAM workflow-gating decision](pam-workflow-gating.md); verify the deployed tag, entitlement and effective IAM rather than assuming other IAM grants cannot bypass the gate.
+3. Invoke the regional PAM-gated `delete-gecko-rolebinding` Cloud Workflow with the following JSON input, replacing both placeholders with the confirmed target:
+
+   ```json
+   {
+     "project_namespace": "<gecko-logical-project-id>",
+     "binding_name": "<exact-gecko-rolebinding-name>"
+   }
+   ```
+
+   This targets Gecko RoleBindings in `gcp.managed.openshift.io`, not native Kubernetes RoleBindings in `rbac.authorization.k8s.io`. `project_namespace` is the Gecko logical project ID, not the regional infrastructure project or a Kubernetes system namespace. `binding_name` identifies one exact Gecko RoleBinding; no `resource_type` selector is used. Both inputs must be non-empty, valid strings representing safe single URL path segments. The workflow rejects invalid inputs before making an API request.
+4. Inspect the returned workflow **result**, requiring `status: success`; a completed Cloud Workflow execution alone does not prove deletion, because the workflow returns API failures (including a missing binding) as `status: error`. Investigate errors before retrying. Independently confirm the target is absent and inspect remaining grants and effective access; retain the execution and PAM audit references.
+
+**Any-name scope tradeoff:** Recovery must support any valid Gecko RoleBinding name, not just the activation-created `service-admin-rb`, in any Gecko logical namespace. Mistaken, stale or abusive grants can have arbitrary names. The executor ClusterRole grants only `delete` on `rolebindings` in `gcp.managed.openshift.io`, without a `resourceNames` restriction, and its ClusterRoleBinding applies across logical namespaces. It does not grant `deletecollection`. This broad scope increases the impact of an operator selecting the wrong target and is shared by workflows using the executor identity; PAM approval, the dedicated Gecko-only target contract, explicit target review and audit records remain important controls.
+
+The `kube-`, `gke-` and `gmp-` namespace-prefix protections remain in place for native Kubernetes resources supported by `delete` (pods, jobs and deployments). They do **not** apply to Gecko RoleBindings: Gecko logical project IDs may legitimately begin with those prefixes and need not correspond to Kubernetes Namespace objects. The dedicated workflow does not inherit these Kubernetes prefix restrictions or `activate-project`'s own validation rules; neither existing workflow is modified.
+
+A single deletion removes only the specified binding. Other RoleBindings and grants remain unchanged and may still authorize the subject. Deletion does not block a fresh activation or establish project ownership. In particular, deleting the bootstrap `service-admin-rb` can reopen the first-subject-wins race: another verified Red Hat user who knows the sign-up URL can claim the project before the intended subject. Coordination alone does not prevent this. No supported per-project activation lock or restriction has been established here; this workflow revokes one binding, not a guaranteed ownership-transfer procedure. Operators must account for this residual risk when planning a correction rather than assume activation is suspended or promise a protected handover. Where [cross-region replication](../infrastructure/cross-region-resource-replication.md) is enabled, replication and authorization-cache updates are asynchronous, so successful deletion does not guarantee immediate revocation in every region. Operators should verify that the binding is absent and check the subject’s effective access in the relevant regions, accounting for any remaining grants.
+
 ## Sunset Condition
 
 Retire the service when the GCP Marketplace Integration via the Entitlement Gateway provides the customer's identity and target GCP project ID. Remove the ArgoCD application, OAuth client, Terraform identity resources, DNS, and `signup-notify` integration together.
