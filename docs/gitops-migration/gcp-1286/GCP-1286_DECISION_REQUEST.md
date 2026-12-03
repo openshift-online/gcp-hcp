@@ -1,5 +1,7 @@
 # GCP-1286 decision request (B2 accepted; B3 internal; B4 decided; B1b alongside)
 
+> **Superseded 2026-12-02 (controller RBAC).** Statements below that integration, stage, production or the GCP-1289 cutover must enable `operator.controllerPermissions.enabled` with finite controller rules (§B6, step 6) no longer apply. Decision recorded in [GCP-1429](https://redhat.atlassian.net/browse/GCP-1429): the Argo CD application controller stays cluster-admin-equivalent (`bootstrap/argocd/install.yaml`) as an accepted risk through Private Preview; narrowing is revisited at OpenShift GitOps 1.23, the xKS chart, or a CSV change. GCP-1433 closed Won't Do. The rest of this record is kept as historical evidence.
+
 > **Historical record (source snapshot).** This decision request is an appendix
 > to the GCP-1286 record. Its answers were scoped to the named disposable
 > validation; they are not current approvals or authorization to repeat a run.
