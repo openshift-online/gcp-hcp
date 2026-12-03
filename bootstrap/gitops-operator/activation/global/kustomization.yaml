@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Activation overlay for brownfield global targets (GCP-1289). Composes the
+# public global overlay (standalone Promoter preserved) with the interim-parity
+# controller binding; no project IDs, SecretStore or pull secret are required
+# because the allowlisted images are mirrored to Artifact Registry.
+resources:
+  - ../../overlays/global
+
+components:
+  - ../interim-parity-controller

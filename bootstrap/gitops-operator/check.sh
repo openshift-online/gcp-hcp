@@ -14,29 +14,22 @@ done
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-# 1. Render active bootstrap/ and all three opt-in overlays.
+# 1. Render active bootstrap/, all three opt-in overlays, and both activation overlays.
 kubectl kustomize "$REPO_ROOT/bootstrap" > "$TMP_DIR/bootstrap-active.yaml"
 for ov in mc-region global global-fresh; do
   kubectl kustomize "$SCRIPT_DIR/overlays/$ov" > "$TMP_DIR/$ov.yaml"
 done
+for act in mc-region global; do
+  kubectl kustomize "$SCRIPT_DIR/activation/$act" > "$TMP_DIR/activation-$act.yaml"
+done
 
-# 2. Prove an activation-side overlay (SecretStore + scoped controller RBAC +
+# 2. Prove an activation-side overlay (interim-parity controller binding +
 #    existing argocd-config-release component + quiesce rollback patch) composes
 #    cleanly with standard Kustomize under default load restrictions.
 mkdir -p "$TMP_DIR/repo/bootstrap/components" "$TMP_DIR/repo/act-forward" "$TMP_DIR/repo/act-quiesce"
 cp -R "$SCRIPT_DIR" "$TMP_DIR/repo/bootstrap/gitops-operator"
 cp -R "$REPO_ROOT/bootstrap/components/argocd-config-release" "$TMP_DIR/repo/bootstrap/components/argocd-config-release"
 cat > "$TMP_DIR/repo/act-forward/activation-inputs.yaml" <<'EOF'
-apiVersion: external-secrets.io/v1
-kind: SecretStore
-metadata:
-  name: gitops-registry-bootstrap-gcpsm
-  namespace: gitops-operator
-spec:
-  provider:
-    gcpsm:
-      projectID: synthetic-example-global
----
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -109,6 +102,13 @@ def obj_id(d):
 upstream = load_one(os.path.join(op_dir, "UPSTREAM.yaml"))
 allowlist_doc = load_one(os.path.join(repo_root, "docs", "privileged-controller-allowlist.yaml"))
 allowed_images = set(upstream["allowedImages"])
+MIRROR_PREFIX = upstream["mirror"]["prefix"]
+assert MIRROR_PREFIX.endswith("/")
+# Mirror refs keep the upstream digest; only the registry prefix changes.
+allowed_manifest_images = {
+    MIRROR_PREFIX + ref.split("registry.redhat.io/", 1)[1]
+    for ref in allowed_images
+}
 allowed_priv = {(e["kind"], e["identity"]) for e in allowlist_doc["entries"]}
 observed_priv = set()
 
@@ -224,8 +224,15 @@ def resolve_role(docs, binding):
 
 # B. Check all 3 public overlays.
 digest_re = re.compile(r"^[a-z0-9.-]+(?::[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$")
-EXTERNAL_ACTIVATION_DEP = "external-secrets.io/namespaces/gitops-operator/SecretStore/gitops-registry-bootstrap-gcpsm"
 PROMOTER_CRD_ID = "apiextensions.k8s.io/CustomResourceDefinition/controllerconfigurations.promoter.argoproj.io"
+
+def check_image(label, image):
+    # Upstream refs must never reach a rendered manifest: the bootstrap has no
+    # pull secret and pulls only from the digest-preserving AR mirror.
+    if image.startswith("registry.redhat.io/"):
+        fail(f"{label}: unmirrored upstream image {image}")
+    if not digest_re.match(image) or image not in allowed_manifest_images:
+        fail(f"{label}: unapproved container image {image}")
 
 for ov in ("mc-region", "global", "global-fresh"):
     docs = load_docs(os.path.join(tmp_dir, f"{ov}.yaml"))
@@ -248,8 +255,8 @@ for ov in ("mc-region", "global", "global-fresh"):
     else:
         dep = deps[0]
         pod = dep["spec"]["template"]["spec"]
-        if [p.get("name") for p in pod.get("imagePullSecrets", [])] != ["redhat-registry-pull-secret"]:
-            fail(f"{ov}: Deployment missing imagePullSecrets redhat-registry-pull-secret")
+        if pod.get("imagePullSecrets"):
+            fail(f"{ov}: Deployment must not set imagePullSecrets (AR mirror uses node Workload Identity)")
         pod_sc = pod.get("securityContext") or {}
         if pod_sc.get("runAsNonRoot") is not True:
             fail(f"{ov}: Deployment pod must set runAsNonRoot: true")
@@ -260,16 +267,15 @@ for ov in ("mc-region", "global", "global-fresh"):
             if c.get("envFrom"):
                 fail(f"{ov}: container {c['name']} uses envFrom (cannot statically verify images)")
             img = c.get("image", "")
-            if not digest_re.match(img) or img not in allowed_images:
-                fail(f"{ov}: unapproved container image {img}")
+            check_image(f"{ov}", img)
             env_map = {}
             for e in c.get("env", []):
                 env_map[e["name"]] = e
                 if "IMAGE" in e["name"]:
                     if "valueFrom" in e or "value" not in e:
                         fail(f"{ov}: image env {e['name']} must be literal value")
-                    elif not digest_re.match(e["value"]) or e["value"] not in allowed_images:
-                        fail(f"{ov}: unapproved image env {e['name']}={e['value']}")
+                    else:
+                        check_image(f"{ov}: image env {e['name']}", e["value"])
             for k, expected in (
                 ("ENABLE_CONVERSION_WEBHOOK", "false"),
                 ("WATCH_NAMESPACE", ""),
@@ -528,11 +534,6 @@ for ov in ("mc-region", "global", "global-fresh"):
         if ss.get("promoter", {}).get("enabled") is not False or ss.get("sourceHydrator", {}).get("enabled") is not False:
             fail(f"{ov}: ArgoCD seed must explicitly disable promoter and sourceHydrator")
 
-    # ExternalSecret propagation label.
-    es = next((d for d in docs if d.get("kind") == "ExternalSecret" and d["metadata"]["name"] == "redhat-registry-pull-secret"), None)
-    if not es or es["spec"]["target"]["template"]["metadata"]["labels"].get("operator.argoproj.io/propagate-image-pull-secret") != "true":
-        fail(f"{ov}: ExternalSecret missing operator.argoproj.io/propagate-image-pull-secret=true")
-
     # NetworkPolicy ingress-only default deny.
     np = next((d for d in docs if d.get("kind") == "NetworkPolicy" and d["metadata"]["name"] == "operator-default-deny-ingress"), None)
     if not np or np.get("spec") != {"podSelector": {}, "policyTypes": ["Ingress"], "ingress": []}:
@@ -546,7 +547,7 @@ for ov in ("mc-region", "global", "global-fresh"):
         targets = [t.strip() for t in raw_dep.split(",") if t.strip()]
         graph[src] = targets
         for t in targets:
-            if t not in ids and t != EXTERNAL_ACTIVATION_DEP:
+            if t not in ids:
                 fail(f"{ov}: {src} depends-on unresolved target {t}")
             if ov == "global-fresh" and t == PROMOTER_CRD_ID:
                 fail(f"global-fresh: {src} must not depend on mutation:ignore target {PROMOTER_CRD_ID}")
@@ -572,6 +573,33 @@ for ov in ("mc-region", "global", "global-fresh"):
             dfs(node)
 
     check_privileged_bindings(ov, docs)
+
+# B2. Activation overlays: composition, no private inputs, no pull secret, and
+# the reviewed interim-parity controller binding.
+for act in ("mc-region", "global"):
+    docs = load_docs(os.path.join(tmp_dir, f"activation-{act}.yaml"))
+    ids = {obj_id(d) for d in docs}
+    for d in docs:
+        kind = d.get("kind")
+        if kind in ("SecretStore", "ClusterSecretStore", "ExternalSecret"):
+            fail(f"activation/{act}: must not declare {kind} (mirrored images need no pull secret)")
+        for c in (d.get("spec", {}).get("template", {}).get("spec", {}) or {}).get("containers", []) if kind == "Deployment" else []:
+            check_image(f"activation/{act}", c.get("image", ""))
+            for e in c.get("env", []):
+                if "IMAGE" in e.get("name", "") and "value" in e:
+                    check_image(f"activation/{act}: image env {e['name']}", e["value"])
+        for t in [x.strip() for x in d.get("metadata", {}).get("annotations", {}).get("config.kubernetes.io/depends-on", "").split(",") if x.strip()]:
+            if t not in ids:
+                fail(f"activation/{act}: unresolved depends-on target {t}")
+    role = next((d for d in docs if d.get("kind") == "ClusterRole" and d["metadata"]["name"] == "gitops-application-controller-interim-parity"), None)
+    binding = next((d for d in docs if d.get("kind") == "ClusterRoleBinding" and d["metadata"]["name"] == "gitops-application-controller-interim-parity"), None)
+    if not role or not binding:
+        fail(f"activation/{act}: missing interim-parity controller ClusterRole/Binding")
+    elif binding.get("roleRef", {}).get("name") != role["metadata"]["name"] or binding.get("subjects") != [
+        {"kind": "ServiceAccount", "name": "gitops-argocd-application-controller", "namespace": "argocd"}
+    ]:
+        fail(f"activation/{act}: interim-parity binding must target argocd/gitops-argocd-application-controller")
+    check_privileged_bindings(f"activation/{act}", docs)
 
 # Every allowlisted identity must match its inRepo classification: an in-repo
 # identity must be bound in a checked render, and an identity managed outside
@@ -599,8 +627,10 @@ q_mgr = next(d for d in quiesce_docs if d.get("kind") == "Deployment")
 if q_mgr["spec"]["replicas"] != 0 or "config.kubernetes.io/depends-on" in q_mgr["metadata"].get("annotations", {}):
     fail("act-quiesce: quiesce patch must scale manager to 0 and remove depends-on")
 
-# D. Public repo hygiene: no real project IDs or personal identifiers.
+# D. Public repo hygiene: no real project IDs or personal identifiers. The
+# single reviewed exception is the digest-preserving image mirror prefix.
 forbidden = re.compile(r"gcp-hcp-commons|gcp-hcp-(int|stg|prd)-|rflores|dev-mgt|dev-reg", re.IGNORECASE)
+ALLOWED_MIRROR_PREFIX = "us-docker.pkg.dev/gcp-hcp-commons/gcp-hcp-images/"
 for root, _, files in os.walk(op_dir):
     for fn in files:
         p = os.path.join(root, fn)
@@ -608,7 +638,7 @@ for root, _, files in os.walk(op_dir):
             continue
         with open(p, "r", errors="ignore") as f:
             txt = f.read()
-        m = forbidden.search(txt)
+        m = forbidden.search(txt.replace(ALLOWED_MIRROR_PREFIX, ""))
         if m:
             fail(f"public hygiene: forbidden identifier {m.group(0)!r} in {os.path.relpath(p, repo_root)}")
 

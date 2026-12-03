@@ -17,7 +17,7 @@ bootstrap/gitops-operator/
 ├── UPSTREAM.yaml                            # Single pin/provenance source (bundle + 15 digest-pinned images)
 ├── update.sh                                # Maintainer updater (regenerates generated YAML from pinned bundle)
 ├── check.sh                                 # Offline Kustomize, digest-allowlist, RBAC, and DAG check
-├── base/                                    # Operator Namespace, scoped RBAC, NetworkPolicy, ArgoCD seed, pull ExternalSecret,
+├── base/                                    # Operator Namespace, scoped RBAC, NetworkPolicy, ArgoCD seed,
 │                                            # plus generated operator.yaml and 4 core CRDs (crds.yaml)
 ├── components/promoter-controller-config-crd/ # Optional controllerconfigurations.promoter.argoproj.io CRD (deletion: detach)
 └── overlays/
@@ -36,68 +36,20 @@ bootstrap/gitops-operator/update.sh --fetch --authfile /path/to/pull-secret
 
 # Run offline validation (kubectl kustomize, image allowlist, RBAC/GCP-1429, depends-on DAG):
 bootstrap/gitops-operator/check.sh
+
+# Maintainer-only: mirror the allowlisted images with digests preserved.
+bootstrap/gitops-operator/update.sh --mirror --authfile /path/to/pull-secret
 ```
 
-## Required Activation-Side Inputs (Not in Public Repo)
+## Activation Overlays
 
-None of the `overlays/*` directories are directly deployable on their own because
-private environment project IDs and per-target controller policies stay out of
-this public repository. Any activation overlay composing one of these overlays
-must supply:
-
-1. **`SecretStore/gitops-registry-bootstrap-gcpsm`** in `gitops-operator` (for
-   MC/region: `spec.provider.gcpsm.projectID: <env-global-project-id>`; for
-   global: local project auto-detection or explicit project ID). `base/registry.yaml`
-   depends on this SecretStore so Config Sync fails closed if it is omitted.
-2. **Reviewed per-target controller RBAC** (`ClusterRole/gitops-hcp-controller-local`,
-   `ClusterRole/gitops-hcp-controller-cluster` + binding, and any namespace
-   prerequisite `Role`/`RoleBinding`s from `GCP-1285`/`GCP-1433`), plus a patch
-   appending them to `ArgoCD/argocd/gitops` `config.kubernetes.io/depends-on`.
-3. **Day-two single-owner opt-in** in `gcp-hcp-infra` `argocd-config`
-   (`operator.scopedControllerRoles: true`, `operator.controllerPermissions.owner: bootstrap`).
-   Brownfield targets must source-declare the documented protect/release stages
-   for each existing competing owner before operator reconciliation, following
-   `docs/openshift-gitops-configuration-handoff.md`. The shipped handoff/release
-   components patch both the ArgoCD seed and `argocd-cm`, and the documented
-   selector check expects each to match exactly one seed. An OSS Argo CD
-   installation may still own `argocd-cm` without an `ArgoCD` CR; in that case
-   use a reviewed ConfigMap-only handoff copy. Fresh targets with neither object
-   need no seed handoff; they still need the single-owner opt-in above.
-
-### Pull-secret preflight (before the manager starts)
-
-The operator can copy labeled source Secrets into any reconciled ArgoCD instance
-namespace except `gitops-operator` itself, and attaches only copies it controls to
-operand ServiceAccounts (`argocd-operator@a213c171036a`, `secret.go`).
-`WATCH_NAMESPACE=""` watches cluster-wide; `ARGOCD_CLUSTER_CONFIG_NAMESPACES`
-does not restrict copying. The intended single instance in `argocd` is a
-deployment convention. Inventory checks do not enforce future destinations;
-an `argocd`-only credential boundary remains an activation decision, not a
-guarantee this package provides.
-
-Two runtime conditions cannot be expressed here; check them under the existing
-activation/handoff protocol:
-
-1. **Source.** After the ExternalSecret reports ready, the resulting
-   `gitops-operator/redhat-registry-pull-secret` Secret must carry
-   `operator.argoproj.io/propagate-image-pull-secret: "true"` and be the only
-   Secret in that namespace with that label. Two or more matches make the
-   operator skip propagation and delete its own existing copy; rotate through
-   the existing ESO/source owner in place, without an overlapping second source.
-2. **Target.** `argocd/redhat-registry-pull-secret` must be absent, or
-   recognizable as this instance's copy: label
-   `operator.argoproj.io/image-pull-secret-source: redhat-registry-pull-secret`
-   plus a `controller: true` owner reference to `ArgoCD/gitops` carrying the
-   current CR UID. The name alone is not sufficient. An unmanaged Secret of that
-   name blocks the copy and replaces operand `imagePullSecrets` with an empty
-   list; STOP and resolve it with the current Secret owner under the reviewed
-   handoff. Do not delete, relabel, adopt, or edit Secret metadata or finalizers
-   automatically.
-
-After the manager reconciles, confirm the copied Secret's ownership and that each
-required operand ServiceAccount references it before starting or resuming those
-operands. `depends-on` orders object creation only; it does not wait for
-asynchronous ESO Secret readiness. Do not print Secret data.
+`activation/mc-region` and `activation/global` compose the matching public
+overlay with the interim-parity controller binding; no private project IDs.
+Allowlisted images are mirror-copied with digests preserved to
+`us-docker.pkg.dev/gcp-hcp-commons/gcp-hcp-images/<path>@sha256:...`, so pods
+pull with node Workload Identity and no pull secret. Run `update.sh --mirror`
+after an upstream bump (never in CI). Day-two single-owner opt-in in
+`gcp-hcp-infra argocd-config` and the handoff/release protocol still apply.
 
 ## Operational Boundaries
 
@@ -182,10 +134,9 @@ asynchronous ESO Secret readiness. Do not print Secret data.
   a functionality and authority decision tracked under `GCP-1429`, not silently
   assumed here.
   Privileged identities remain governed by `GCP-1429` and checked against
-  `docs/privileged-controller-allowlist.yaml` for the active bootstrap and the
-  three public overlays. `check.sh` does not validate private target activation
-  policy (inputs appended outside this repository); the synthetic activation
-  composition is a composition check, not private target policy validation.
+  `docs/privileged-controller-allowlist.yaml` for the active bootstrap, the
+  three public overlays and the two activation overlays. `check.sh` validates
+  the public activation compositions; private target policy remains outside it.
 - **Durable Records (Unchanged):**
   - Rehearsal record: [`docs/gitops-migration/gcp-1288/GCP-1288_LIFECYCLE_REHEARSAL.md`](../../docs/gitops-migration/gcp-1288/GCP-1288_LIFECYCLE_REHEARSAL.md)
   - Release validation & RBAC review: [`docs/gitops-migration/gcp-1286/`](../../docs/gitops-migration/gcp-1286/)

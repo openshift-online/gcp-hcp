@@ -1,0 +1,32 @@
+# Interim-parity controller authority (GCP-1429 decision): the Argo CD
+# application controller stays cluster-admin-equivalent through Private
+# Preview. This is the additive migration-parity wildcard previously reviewed;
+# a controller compromise is still a cluster compromise. Scoped mode selects
+# CONTROLLER_CLUSTER_ROLE=gitops-hcp-controller-local, so the operator's own
+# RoleBinding in argocd stays inert until a finite local role is supplied; this
+# ClusterRoleBinding is the effective grant.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gitops-application-controller-interim-parity
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["*"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gitops-application-controller-interim-parity
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: gitops-application-controller-interim-parity
+subjects:
+  - kind: ServiceAccount
+    name: gitops-argocd-application-controller
+    namespace: argocd
