@@ -10,7 +10,7 @@ cluster receives authority to administer customer IAM.
 
 **Delivery stage:** Plan 1 of 2, required for **Private Preview** under
 [GCP-944](https://redhat.atlassian.net/browse/GCP-944). This is a production
-integration plan informed by a completed POC, not a declaration of readiness.
+integration plan, not a declaration of readiness.
 It limits allowed operations using custom roles and exact identity bindings;
 project-level grants remain where required, without per-installation resource isolation.
 
@@ -21,27 +21,13 @@ Plan 1 does not depend on its naming or condition-capability changes.
 **Repositories:** Gecko, gcp-hcp-ctl, gcp-hcp-infra; HyperShift for worker identity
 compatibility and any runtime fixes explicitly identified during integration.
 
-### Delivery status and tracking
-
-Integration status recorded **2026-11-25**; authorization scope updated **2026-11-26**:
-
-| Story | Work packages | Status / evidence |
-|---|---|---|
-| [GCP-1505](https://redhat.atlassian.net/browse/GCP-1505) | WP1–3: inventory, API/storage, catalog/application API | [Inventory](../experiments/wifconfigtemplate-integration-inventory/README.md) retained; generic correctness merged in [gecko#690](https://github.com/openshift-online/gecko/pull/690); catalog API in review in [gecko#692](https://github.com/openshift-online/gecko/pull/692) |
-| [GCP-1506](https://redhat.atlassian.net/browse/GCP-1506) | WP4/5/9/10: authenticated catalog reads (exemption; Cedar in GCP-1406), packaging, discovery/dispatch, dependencies | Planned |
-| [GCP-1507](https://redhat.atlassian.net/browse/GCP-1507) | WP6–8: CLI lifecycle, requirements publishers, runtime compatibility | Planned |
-| [GCP-1508](https://redhat.atlassian.net/browse/GCP-1508) | WP11: operations, IAM review and representative E2E | Planned |
-
-Integration added `ingress-op` as a seventh component and canonicalized the digest
-encoding. The current baseline is specified in §§1–2; historical changes and test
-evidence are in the inventory.
-
 ### Reading guide
 
 - **Requirements:** scope, design constraints and implementation details below.
 - **Delivery and acceptance:** work packages, validation and completion criteria.
 - **Open decisions:** the risks table identifies dispositions required before use.
-- **Historical evidence:** the inventory contains POC sources, observations and limits.
+- **Evidence and limits:** the inventory records the permission research, observed
+  behavior and storage acceptance evidence referenced below.
 
 ### Design references
 
@@ -64,20 +50,13 @@ Platform Terraform/GitOps ownership remains unchanged. The CLI workflow describe
 here is explicitly customer-owned installation IAM/networking, not another platform
 infrastructure reconciler or authority to edit platform Terraform resources.
 
-## POC source and evidence boundary
-
-The [inventory](../experiments/wifconfigtemplate-integration-inventory/README.md#poc-sources)
-contains immutable Gecko/CLI source references, the commit integration map,
-[observed results and limits](../experiments/wifconfigtemplate-integration-inventory/README.md#poc-results-and-limits),
-and backend test evidence. These are inputs for reviewed integration, not a
-production-ready branch merge or authorization to replay historical cloud operations.
-
 ## Scope and non-goals
 
 In scope: typed API contracts; authenticated/authorized catalog discovery; Version
 pinning and availability; exact Cluster application coverage; durable dispatch;
-CLI preview/create/update/verification/resume; running-permission retention;
-ownership-safe teardown; GitOps delivery; observability; integration and E2E tests.
+CLI preflight/create/update/verify/destroy with convergent re-run; running-permission
+retention; ownership-safe teardown; GitOps delivery; observability; integration and
+E2E tests.
 
 Out of scope:
 
@@ -108,7 +87,7 @@ Out of scope:
 | Worker identity | Explicit exact default Compute SA for the customer project; verify its real unique ID in CLI state; never create/delete it or grant it broad project roles |
 | Updates | Add permissions only to existing same-identity/same-grant-topology roles; retain all required historical/running/pending contracts; no pruning |
 | Dispatch | Persist UID/RV-guarded exact-target intent before external Apply; committed same-target redelivery is distinct from authorizing new work |
-| Cleanup | Normal hosted teardown and dependency proof precede journal-driven removal of owned network/IAM deltas; no prefix-based deletion/adoption |
+| Cleanup | Normal hosted teardown and dependency proof precede removal of owned network/IAM deltas driven by the recorded application and receipt; no prefix-based deletion/adoption |
 
 Structural completeness is admission validation, not eligibility. A platform's
 verification assertion is separate from CLI cloud readback. A Cluster application
@@ -154,16 +133,15 @@ Go `encoding/json` output of the spec with verification omitted, enveloped as
 object key sorts alphabetically; metadata and boundary name are excluded.
 Canonicalize on a copy: sort required components, account/role names, subjects,
 permissions, WIF refs, actAs members, and role bindings by account/role key.
-The integrated protocol replaces the POC's fixed declaration-order encoding so
-the digest depends only on contract content, never on Go struct field order at
+The digest depends only on contract content, never on Go struct field order at
 any nesting level. This is **not RFC 8785**. Retain golden vectors and prove
 list reordering, struct reordering and verification changes do not alter the
 digest. Adding a spec field cannot silently change its digest participation.
 
-Reviewed executable baseline digest (integrated, seven-component):
+Reviewed executable baseline digest (seven-component):
 `sha256:63975f7b264368634bc10a4bff7474142492e833257578a42c912d57336f2971`,
-pinned in Gecko API and Helm tests. The historical POC digest is retained in the
-[inventory](../experiments/wifconfigtemplate-integration-inventory/README.md#integration-outcome).
+pinned in Gecko API and Helm tests and reproduced independently by the
+gcp-hcp-ctl catalog client.
 
 Before first publication, the new reference fields were expanded from `*Ref`/`*Refs`
 to `*Reference`/`*References`, including executable IAM keys. This reviewed digest
@@ -201,7 +179,7 @@ Do not restore inline JWKS or export the management signing key.
 
 Project-wide custom roles reduce broad predefined-role use but **do not provide
 resource authorization isolation between installations in one project**. Separate
-names, WIF pools, networks and journals do not change unconditional project grants.
+names, WIF pools and networks do not change unconditional project grants.
 Workers sharing a default SA also share that identity. Do not claim inherited/org
 privileges have been exhaustively audited merely because no direct worker project
 binding was added.
@@ -237,8 +215,8 @@ discovered release because IAM cannot yet be resolved.
 - Read a complete template snapshot. Read errors/invalid snapshots preserve pins
   and block destructive catalog aging; upstream discovery failure preserves the
   last complete source snapshot. The independent eligibility loop must still
-  observe verification changes. POC intervals were 30-second eligibility and
-  15-minute upstream discovery; expose/document production settings deliberately.
+  observe verification changes. Expose and document production reconciliation
+  intervals deliberately.
 - Channel default availability is tied to its exact install-default Version and
   membership. No implicit alternative default. Discovery minimum, install default
   and automatic fleet authorization are separate controls.
@@ -267,7 +245,7 @@ spec:
 
 Application history is alongside, not inside, immutable workloadIdentity.
 Bind it to immutable project/infra/WIF/component/worker identity. Entries are
-append-only, immutable and keyed by boundary name; the POC limit is 1–128.
+append-only, immutable and keyed by boundary name; the limit is 1–128.
 Reject duplicate/conflicting refs and any edit/removal/parent clearing across
 PUT/PATCH/apply/conversion paths. Unchanged retained entries remain valid after
 verification revocation or Version aging, without fresh eligibility reads.
@@ -276,7 +254,8 @@ or equal executable digest alone does not cover a different name/UID reference.
 
 Keep storage fields additive/optional for compatibility, but **do not make omission
 a fresh-install dispatch exemption**. No legacy-migration or opt-out field is part
-of the design. Existing non-POC fleets need a separately agreed migration strategy;
+of the design. Existing fleets predating this design need a separately agreed
+migration strategy;
 do not activate new-use gates over such a fleet and silently add exemptions.
 
 Cluster and NodePool public `status.iamRequirements` project committed dispatched
@@ -288,10 +267,10 @@ Complete requires proven receipt/observation identities and explicit non-progres
 feedback; missing/Unknown/progressing observations or desired work absent from
 receipts yield Incomplete. Refresh time is controller reconciliation time, **not**
 cloud verification time or transport-feedback freshness. The CLI requires Complete,
-matching UID/generation, no future timestamp, bounded age (POC: 15 minutes), a
+matching UID/generation, no future timestamp, bounded age (15 minutes), a
 complete related NodePool inventory and a fresh re-read before writing.
 
-POC history entries are also conservatively retained even when their original
+History entries are conservatively retained even when their original
 Version has aged out. History is not itself proof of a running component, but
 retaining its permissions avoids unsafe narrowing.
 
@@ -330,7 +309,6 @@ eliminated. Before flipping shared verification, the operator inspects current
 Cluster/NodePool requirements and upgrade conditions as described in §12. This
 inspection supports impact assessment, not hard closure: uncommitted preparation
 may start after the read, status may lag, and committed work is not cancelled.
-The POC's single-writer window must not be treated as the production boundary.
 Do not add a second readiness flag, cross-resource lock or revocation-side fence in this
 protocol version; a hard transactional boundary is an explicit future protocol
 change with its own acceptance.
@@ -358,8 +336,8 @@ HC/CVO advertisement is required for the chosen live control-plane target.
 **Maintenance is not an execution hold for customer requests.** Opening shared
 verification can release retained requests with existing assertions, even when
 new assertion writes are disabled. Before changing eligibility, assess affected
-consumers and critical overrides using the §12 inspection workflow. The POC's
-single-writer window and automatic exclusions are not production holds.
+consumers and critical overrides using the §12 inspection workflow. Automatic
+exclusions are not production holds.
 
 ### 6. Public PATCH, integer fidelity and persistence safety
 
@@ -382,10 +360,9 @@ Port the generic Orlop fixes as shared correctness work, not CLI-only workaround
 - Storage Update must atomically enforce the fetched revision on every supported
   backend. Test a real concurrent stale writer; snapshot or failed JSONPatch `test`
   checks alone do not prove storage concurrency safety.
-- POC bounded JSONPatch copy amplification to 3 MiB and rejected negative indices.
-  Define request-body/operation-count limits and regression-test existing PUT/merge
-  private-field/identity preservation during integration; the POC did not repair
-  every legacy update edge case.
+- Bound JSONPatch copy amplification (3 MiB) and reject negative indices.
+  Define request-body/operation-count limits and regression-test existing
+  PUT/merge private-field/identity preservation during integration.
 
 The [storage acceptance matrix](../experiments/wifconfigtemplate-integration-inventory/README.md#storage-acceptance-matrix)
 records delivered Postgres CAS and selector LIST/watch fixes, including historical
@@ -395,58 +372,93 @@ just point CRUD.
 
 ### 7. CLI planning, creation and owned IAM mutation
 
-Reuse the catalog client and injectable pure planner/executor; do not implement
-boundary selection or embed a second permission catalog in the CLI.
+The CLI is catalog-driven only: it resolves the release's contract from the
+WIFConfigTemplate catalog and never embeds a second permission catalog or
+performs boundary selection. `wifconfigtemplate list/get` expose the catalog
+read-only with the canonical digest protocol.
 
-1. Resolve an exact current Available Version and fetch its pinned contract.
-2. Verify schema/digest/eligibility, customer project number, stable infra ID,
-   exact existing default worker SA/unique ID, issuer and supported grant topology.
-3. Preview exact resources, permissions, scope/member/condition changes and a stable
-   plan fingerprint. Dry-run creates no ownership journal or cloud resource.
-4. Confirm the reviewed fingerprint and establish durable intent before RPCs.
-5. Create owned custom roles/SAs/pool/provider and minimal bindings. Verify exact
-   cloud readback, create/verify owned networking where requested, then reverify IAM
-   before Cluster POST with the same pinned source assertion and maintenance settings.
+1. Resolve an exact current Available Version and fetch its pinned contract,
+   verifying the exact name/UID/digest pin.
+2. Render the installation plan with a pure planner: the contract plus the
+   installation identities (customer project ID/number, stable infra ID, exact
+   default worker SA, installation OIDC issuer) produce the exact custom roles,
+   component service accounts, WIF pool/provider, project bindings, federation
+   principals and exact-worker-SA actAs grants. Installation identities are
+   validated with anchored allow-lists before interpolation into resource names;
+   rendered identifiers are checked for bounds and for collisions across logical
+   names; rendered slices are totally ordered so the plan and its stable
+   fingerprint never depend on contract list order.
+3. Preflight the rendered plan against current cloud state in the same process,
+   immediately before any write: required services, the exact existing default
+   worker SA and its unique ID (never created or deleted), custom-role findings
+   (CREATE / EXISTS-MATCHES / COLLISION / TOMBSTONE) with quota headroom —
+   soft-deleted roles count toward the per-project limit until purged —
+   federation tombstones and issuer collisions, and the permission gate. The
+   permission gate requires every planned permission to be testable on the
+   project and classifiable: NOT_SUPPORTED, API-disabled, untestable and
+   unrecognized support levels block; TESTING permissions warn and proceed —
+   the published catalog contract is the deliberate policy justifying them,
+   and the warning is carried on the receipt.
+4. Converge the plan onto the project: absent resources are created, matching
+   existing ones are adopted, resources appearing between preflight and apply
+   converge instead of failing, and grants use idempotent set semantics
+   (project bindings in one policy write; WIF bindings and worker actAs grants
+   through per-account policy writes). Grant accounting records exactly which
+   bindings were newly added versus already present.
+5. Write a receipt on every exit path.
 
-Keep standalone `iam create`, integrated `cluster create --setup-infra` and config-
-file flows on the same engine. Config files are identity/provenance hints, not fresh
-verification. Explicit external networks are read-only input, not adopted cleanup
-targets. Initial payloads must not submit success assertions for partial setup.
+There is no `--dry-run`, `--confirm`, `--expect-plan` or `--resume`: preflight
+runs in the same process immediately before the writes, so there is no
+check-to-use gap to guard, and convergent semantics make re-running the command
+the resume.
 
-Resource IDs derive from protocol naming templates; role IDs hex-encode infra-ID
-bytes rather than truncate lossy names. POC `maxInfraIDLength=12` and related
-limits (integrated as `maximumInfraIDLength` and siblings) are this protocol's
-bounds, not a universal runtime naming requirement. Refuse
+**The receipt replaces the ownership journal.** It is a single user-owned
+handover artifact following the existing `--output-file` → `cluster create
+--iam-config-file` pattern, written exactly once per run with a `status` of
+`complete`, `partial` (mid-run failure or SIGINT/SIGTERM, flushed under the
+receipt lock) or `blocked` (preflight refused; nothing was created). It embeds
+the legacy create-output JSON shape for compatibility and adds contract pinning
+(name/UID/digest), the plan fingerprint, the full rendered plan (the only
+provenance for nameless IAM policy bindings), per-resource
+created-vs-preexisting results and the carried preflight warnings. Cloud-side
+ownership labels are not authority: labels cannot cover policy bindings, and
+the name prefix is a namespace, not proof. The Cluster CR
+(`spec.platform.gcp.iam` — worker service account plus the pinned template
+application) is the durable authority once `cluster create` consumes the
+receipt; the receipt file remains only the handover artifact. `cluster create
+--iam-config-file` accepts only a complete receipt with contract pinning and
+refuses partial, blocked and pre-catalog legacy files with a re-run hint.
+
+Resource IDs derive from contract naming templates; role IDs hex-encode infra-ID
+bytes rather than truncate lossy names; the contract's maximum-length fields are
+the protocol bounds, not a universal runtime naming requirement. Refuse
 foreign/deleted collisions; no automatic undelete, trust repointing, enabled APIs,
 extra permissions after denial, SA keys or broad predefined-role fallback.
 
-Preserve the final CLI's ownership protocol, not an earlier prototype's different
-markers: `Journal.Owner()` binds the random installation operation ID and a hash
-of original project number, infra ID and **original contract digest**. An appended
-target contract must not retarget that original ownership identity. Runtime and
-bootstrap resources have their own recorded owner markers; compare the appropriate
-kind/name/UID and marker rather than treating names or a new target digest as
-authority. Include custom-role quota/headroom and retired-name checks in preflight;
-soft-delete tombstones accumulate, and quota/purge behavior needs current service
-validation rather than assumptions about automatic name reuse.
+Ingress is contract-required but Cluster-optional: every installation gets the
+`ingress-op` service account, WIF binding and `hcpIngressProject` custom role
+(never an embedded `roles/dns.admin` grant), while `ingressEmail` on the Cluster
+payload is set only when `--enable-ingress` is passed. The field is immutable,
+so Ingress cannot be enabled after cluster creation.
 
 Use policy v3, fresh etags and exact role/member/condition matching. Preserve
-unrelated bindings, members, conditions and audit configuration. Recheck object
-ownership before writes, then observe actual state before reporting success.
-Keep caller IAM-admin authority separate from runtime component grants; never add
-platform management IAM-admin authority to perform this workflow.
+unrelated bindings, members, conditions and audit configuration. Observe actual
+state before reporting success. Keep caller IAM-admin authority separate from
+runtime component grants; never add platform management IAM-admin authority to
+perform this workflow.
 
-Carry these concrete SDK fixes forward:
+Carry these concrete SDK findings forward:
 
 - Federation create RPC parents are the containing location/pool, not a collection
   path that the SDK would append a second time.
-- `queryTestablePermissions` omission of custom-role support means default SUPPORTED;
-  it is not unsupported. Preserve pagination (up to 1000/page), bounded deadlines,
-  and rejection of absent/unknown/NOT_SUPPORTED, API-disabled or predefined-only
-  permissions. TESTING support needs a deliberate documented production policy,
-  not confusion with a permission's GA launch stage. The observed example was
-  `compute.addresses.useInternal`: GA launch stage did not imply SUPPORTED
-  custom-role status.
+- `queryTestablePermissions` omission of custom-role support means default
+  SUPPORTED; it is not unsupported. Preserve pagination (up to 1000/page) and
+  bounded deadlines. A permission's GA launch stage does not imply SUPPORTED
+  custom-role status: `compute.addresses.useInternal` is GA and TESTING.
+- `projects.roles.create` derives the role identity from
+  `CreateRoleRequest.roleId` and the parent: it neither derives the ID from the
+  role body's `name` nor accepts a `name` inside the body. Send the role ID in
+  the request field and strip the name from the body copy.
 - Preserve API camelCase in CLI JSON/YAML, including `iamRequirements`; do not
   serialize lowercased Go field names. Keep private receipts private.
 - Version payload is private catalog data. Target UID/generation provides the CLI's
@@ -455,92 +467,95 @@ Carry these concrete SDK fixes forward:
 
 ### 8. Target-aware updates and retention
 
-`iam update <cluster> --version <exact-release> --channel-group <group>
---installation-state <original-journal> --dry-run` reads all related resources,
-fresh running/pending requirements and retained history. Retention permits only
-permission unions within identical project/worker/component identities, WIF trust,
-role identities and exact grant topology. Reject unrepresentable scope changes and
-permission/grant cross-products. The union is not a synthetic executable contract
-and cannot be fed to the create-only engine as one.
+`iam update <infra-id> --version <exact-release> --channel-group <group>`
+(planned; not yet delivered) converges an existing installation onto a newer
+contract. It reads the Cluster CR application history, the receipt when
+available, all related cloud resources, fresh running/pending requirements and
+retained history. Retention permits only permission unions within identical
+project/worker/component identities, WIF trust, role identities and exact
+grant topology. Reject unrepresentable scope changes and permission/grant
+cross-products. The union is not a synthetic executable contract and cannot
+be fed to the create-only engine as one.
 
-Confirmation uses `--confirm --expect-plan`. Only additive role includedPermissions
-updates and the exact application append are allowed; title, ownership description,
-stage, bindings, trust, worker SA and release requests remain unchanged. Fresh
-ownership/etag checks precede role writes; field masks change only permissions.
-Keep original and new role content/etag lineage for exact before/after recovery.
+Only additive role includedPermissions updates and the exact Cluster
+application append are allowed; title, stage, bindings, trust, worker SA and
+release requests remain unchanged. Fresh etag checks precede role writes;
+field masks change only permissions. Keep original and new role content/etag
+lineage for exact before/after recovery.
 
-Same exact reference needs no duplicate application. Different name/UID with equal
-digest can require a new assertion while making **zero role-permission RPCs**.
-Independent complete cloud verification precedes that append. Cloud success and
-recording success are distinct outcomes; failed/uncertain recording must not be
-reported as completed or bypassed with a record-only command.
+Same exact reference needs no duplicate application. Different name/UID with
+equal digest can require a new assertion while making **zero role-permission
+RPCs**. Independent complete cloud verification precedes that append. Cloud
+success and recording success are distinct outcomes; failed/uncertain
+recording must not be reported as completed or bypassed with a record-only
+command.
 
-Stable fingerprints bind UIDs, specs, target generation/contracts, complete NodePool
-inventory and required permissions, not status-only resourceVersions/refresh times.
-Still fetch current resourceVersions immediately before guarded writes.
+**Pending-intent integration gap (open decision):** update preview must not
+proceed when an unaccepted requested release makes requirements Incomplete.
+The safe workflow withdraws only the unaccepted intent, verifies/appends,
+then resubmits the exact target. A focused change separating proven
+running/pending requirements from a blocked requested candidate is still
+required; do not weaken the Complete predicate or invent an empty running
+set. A target assertion can immediately release an already pending customer
+upgrade; there is no implicit approval pause.
 
-**Pending-intent integration gap:** the POC refuses IAM-update preview when an
-unaccepted requested release makes requirements Incomplete. The live proof withdrew
-only the unaccepted intent, verified/appended, then resubmitted the exact target.
-Retain that documented safe workflow until a focused change separates proven
-running/pending requirements from a blocked requested candidate. Do not weaken the
-Complete predicate or invent an empty running set. If unchanged-intent recovery is
-required for the product workflow, implement it with tests proving conservative
-retention and exact-target reevaluation. A target assertion can immediately release
-an already pending customer upgrade; there is no implicit approval pause.
+Stable fingerprints bind UIDs, specs, target generation/contracts, complete
+NodePool inventory and required permissions, not status-only
+resourceVersions/refresh times. Still fetch current resourceVersions
+immediately before guarded writes.
 
-### 9. Journals, failure handling and cleanup
+### 9. Failure handling and cleanup
 
-Use one authoritative installation primary and fixed linked `<primary>.updates.json`.
-Updates/cleanup preserve original primary bytes; progress and updated role lineage
-live in the sidecar. Private files/directories, ownership/type/symlink checks, local
-locking, fsynced intent before RPC, atomic replacement and durable directory updates
-are required. Initial sidecar publication must not leave an empty authoritative file
-on a crash; POC uses exclusive hard-link publication of a fully written temp inode.
-Validate filesystem support; do not mistake a local lock for a distributed lock.
+The receipt is written exactly once per run, on every exit path. A mid-run
+failure or SIGINT/SIGTERM flushes a `partial` receipt under the receipt lock
+before exit; a preflight refusal emits a `blocked` receipt and creates
+nothing. Convergent semantics are the recovery model: re-running the command
+completes the remainder of a partial run, and resources that appeared between
+preflight and apply converge instead of failing. Do not report success without
+observing actual state. Do not retry a mutation merely because the response
+was lost; re-read and reconcile against the authorized-after state. Unknown
+Cluster POST followed by absence is not proof of no submission; do not auto
+re-POST or destroy its IAM on that alone.
 
-Unknown RPC outcomes are reconciled against exact before/authorized-after state.
-Do not retry a mutation merely because the response was lost, use a new random
-installation ID, accept an arbitrary superset or hand-edit a journal. Unknown
-Cluster POST followed by absence is not proof of no submission; do not auto-rePOST
-or destroy its IAM on that alone. Abandon-unstarted, where supported, applies only
-to wholly unattempted Prepared work and preserves a tombstone.
-
-Cleanup sequence:
+Cleanup sequence (planned; `iam destroy` rework):
 
 1. Complete ordinary hosted Cluster/NodePool deletion while their IAM still works.
 2. Prove repeated API absence in the original realm, complete namespace/reference
    inventory and no cloud VM/address/forwarding dependencies on owned identities/network.
-3. Preview exact journal-owned cleanup; check `cleanupEligible` and block, not only
+3. Preview exact owned cleanup derived from the receipt or the Cluster CR
+   application history; an `--adopt` escape hatch covers lost receipts behind
+   explicit confirmation. Check `cleanupEligible` and block, not only
    exit code. Read-only CLI refusals can intentionally return structured exit-0 output.
 4. Confirm separately with `--include-owned-network --yes` when appropriate.
    Network cleanup uses exact numeric IDs/owner/shape and reverse dependency order;
-   IAM removes only owned membership deltas/resources, preserving shared worker SA.
+   IAM removes only owned membership deltas/resources — including the
+   installation's custom roles — preserving shared worker SA.
 5. Verify resource absence/soft-delete tombstones and unrelated policy restoration.
-   Retire IDs and keep journals; never automatically undelete/reuse them.
+   Retire IDs; never automatically undelete/reuse them.
 
-The final CLI fix recognizes only a definitive 404 for an already Verified exact
-bootstrap Firewall with recorded UID/no outstanding delete operation after teardown
-proof. Pre-5.0 setup creates that marked rule; later CPO can adopt/remove it. Persist
-the resolved absence via the normal journal without another delete. Missing VPC,
-subnet/router, unknown creates, changed present firewall and unreadable state remain
-strict refusals. Present-but-CPO-modified firewall handling is not covered by this
-fix. A 404 does not identify its deleting actor; do not label it cloud attestation.
+Absent-bootstrap-firewall handling recognizes only a definitive 404 for an
+already Verified exact rule with recorded UID/no outstanding delete operation
+after teardown proof; persist the resolved absence without another delete.
+Pre-5.0 setup creates that marked rule; later CPO can adopt/remove it. Missing
+VPC, subnet/router, unknown creates, changed present firewall and unreadable
+state remain strict refusals. Present-but-CPO-modified firewall handling is
+not covered. A 404 does not identify its deleting actor; do not label it
+cloud attestation.
 
 The last worker's guest PodDisruptionBudget can block standalone NodePool drain.
-Normal whole-cluster deletion resolved the POC's migrator-PDB stall. Keep a separate
-product decision/test for standalone last-pool deletion; do not generalize that
-observation into a force-drain/finalizer-removal recovery policy.
+Keep a separate product decision/test for standalone last-pool deletion; do not
+generalize that observation into a force-drain/finalizer-removal recovery policy.
 
-**Catalog aging limitation:** CLI verify/update/destroy currently bind API realm
-through the original Version UID and can fail after that Version ages out, despite
-retained templates. Before production, decide whether to retain referenced original
-Versions for the supported journal lifetime or introduce a stable authenticated
-realm identity binding. Do not simply omit the realm check or accept arbitrary 404s.
+**Catalog aging limitation (open decision):** CLI verify/update/destroy bind
+API realm through the original Version UID and can fail after that Version
+ages out, despite retained templates. Before production, decide whether to
+retain referenced original Versions for the supported receipt/application
+lifetime or introduce a stable authenticated realm identity binding. Do not
+simply omit the realm check or accept arbitrary 404s.
 
 ### 10. Release comparison bridge
 
-Port comparison-only support if still needed on the target baseline. The POC follows
+Port comparison-only support if still needed on the target baseline. Follow
 pinned HyperShift's 5.x → 4.(23+x) logical comparison mapping for order/skew/next minor,
 preserving patch/prerelease/build details and failing closed on unsupported majors
 or overflow. **Never normalize stored release names, payloads, graph membership,
@@ -564,15 +579,14 @@ App-specific catalog/chart code belongs in Gecko; environment Argo/Endpoints and
 monitoring wiring belongs in gcp-hcp-infra. GitOps is the catalog authority, with
 opt-in entries unverified and `iamApplications.enabled:false` by default.
 
-The POC chart renders all boundaries from one baseline file. **Do not edit that
+The chart renders all boundaries from one baseline file. **Do not edit that
 file to introduce a genuinely different future contract at an existing boundary.**
 Extend packaging to retain per-boundary immutable contract assets before permission
 sets diverge; test old manifests/digests remain identical. API deletion is initially
 denied; manifests use deliberate retention rather than prune/delete/recreate.
-That published chart file is now the baseline authority. Its historical header
-still mentions the removed experiment-path source; correct that provenance comment
-during WP4 integration without changing the immutable published contract contents
-or rewriting the archived POC commit.
+That published chart file is the baseline authority. Correct its stale
+provenance comment during WP4 integration without changing the immutable
+published contract contents.
 
 **Interim access — GCP-1506.** Add the Orlop
 `authorization-exempt-verbs: get,list` marker to WIFConfigTemplate, matching
@@ -618,8 +632,8 @@ before every nominally catalog/API-only change. `ApplyOutOfSyncOnly=true` preven
 reapply of an unchanged Job, **not replay of a changed Job**. Preserve storage and
 pruning safeguards; execute real schema migrations only through an explicit plan.
 
-The POC enabled a ninth NodePool-upgrade Deployment only in personal dev. Check
-actual rollout inventory rather than assuming that controller exists or deploying
+The ninth NodePool-upgrade Deployment is not generally deployed. Check actual
+rollout inventory rather than assuming that controller exists or deploying
 every monolithic-image consumer. Before broader promotion remove its unnecessary
 NodePool main-resource patch verb and replace broad DNS egress with reviewed cluster-
 specific access; retain only required status writes and API/DNS connectivity.
@@ -646,7 +660,7 @@ Use public projections rather than private-receipt inspection as the supported
 workflow. Reuse condition semantics; installation `IAMPermissionsReady` describes
 running-target readiness, not permission to cancel or pause dispatch.
 
-POC condition/log samples are not production alerting. Add bounded-label metrics
+Sample condition/log output is not production alerting. Add bounded-label metrics
 for availability/missing status, transitions, refresh/source failures, last successful
 reconciliation and blocked prerequisites. Remove series when catalog objects age out;
 do not use customer IDs, UIDs or contract digests as unbounded labels.
@@ -662,7 +676,7 @@ and safe partial-outcome recovery. No alert remediation may automatically widen 
 ## Delivery work packages
 
 Each work package needs owning-repository review, focused tests and acceptance;
-production completion follows the team DoD, not the fact a POC branch exists.
+production completion follows the team DoD.
 None of these packages requires the prefix/naming work in Plan 2. Any prerequisite
 HyperShift change here concerns existing worker-account acceptance or supported
 runtime behavior, not new resource-prefix inputs or component renaming.
@@ -674,8 +688,8 @@ runtime behavior, not new resource-prefix inputs or component renaming.
 | 3 — Catalog and application API | Gecko `platform-api/api/private/v1/wifconfigtemplate*`, `version_types.go`, Cluster IAM types/validation, generated public files | Typed v1 schema, compatible canonical digest, immutable retained contracts/pins, one verified flag and bounded append-only records. Generate twice, stable second pass; no omission bypass. |
 | 4 — Authenticated reads/routing/catalog packaging | Gecko type markers/chart templates; infra Endpoints and Argo | Authenticated get/list via the interim exemption; collection/item routes, no public writes and private-RBAC write restrictions. Opt-in unverified per-boundary immutable manifests, minimal RBAC and pruning protection. Cedar grants/exemption removal belong to GCP-1406. |
 | 5 — Discovery and dispatch | Gecko `controllers/versionsync`, `util/catalog`, resolution, `hc`, `nodepool`, `controlplaneupgrade`, `nodepoolupgrade` | Single availability owner/predicate, correct floor/prerelease behavior, independent refresh, preserved pins, receipt-before-Apply and target-safe restart/redelivery. All actual upgrade entrypoints audited. |
-| 6 — CLI creation and cloud adapter | CLI `pkg/platformapi`, `wifconfigtemplate`, `infra/iam/application`, `gcp/iam`, `gcp/networking`, `cluster/provision.go` | One planner/executor, no embedded fallback, SDK fixes, stable pinned intent, read-only preview and cloud-before-record behavior across standalone/integrated/config-file paths. |
-| 7 — Requirements/update/recovery | Gecko requirements types/projection and publishers; CLI `update_*`, `retention.go`, journal/teardown code | Conservative UID/gen/freshness-bound retention, role-only additive CAS writes, linked crash-safe state and explicit record failure. Resolve or document pending-intent and Version-aging product constraints without weaker gates. |
+| 6 — CLI creation and cloud adapter | CLI `pkg/wifconfigtemplate`, `pkg/infra/iam`, `pkg/gcp/iam`, `pkg/cluster` | Catalog-driven planner, in-process preflight and convergent create with a receipt on every exit path; strict complete-receipt gate and `spec.platform.gcp.iam` wiring in `cluster create`; no embedded permission catalog or boundary selection; SDK fixes carried. |
+| 7 — Requirements/update/recovery | Gecko requirements types/projection and publishers; CLI verify/update/destroy | Conservative UID/gen/freshness-bound retention, role-only additive CAS writes, receipt/Cluster-CR-driven recovery and owned cleanup including custom roles. Resolve or document pending-intent and Version-aging product constraints without weaker gates. |
 | 8 — Worker/runtime/cleanup compatibility | Gecko worker manifest; HyperShift NodePool worker-SA schema; CLI `infra/network/cleanup.go`, update-aware destroy | Exact default-SA propagation and actual schema acceptance; preserve component custom-SA validation. Upstream the narrowly fixed firewall lifecycle handling, strict owned teardown and tombstone behavior. Specify last-pool drain support. |
 | 9 — Comparison/upgrade semantics | Gecko `platform-api/pkg/ocpversion`, validation, resolution/coordinator consumers | Isolate comparison-only bridge from raw catalog/WIF identity; real advertised edge and CP-then-worker tests. Omit duplicate work if current main already supplies equivalent tested behavior. |
 | 10 — Dependency/release alignment | Gecko public API/Orlop modules and CLI `go.mod`/CI | Publish compatible modules and pin reproducible public dependencies. Clean standalone build/test with no machine-local workfile/replacements; source publication is not this acceptance gate. |
@@ -701,11 +715,10 @@ prerequisite for the interim authenticated-read access in WP4.
 | Permission model documented for customer review | GCP-1507 customer documentation; GCP-1508 validates published guidance |
 | Production-readiness dispositions | GCP-1505–1508, according to the risks table |
 
-The worker-email fix was CRD/schema-only in the POC. Integration must deliberately
+The worker-email fix is CRD/schema-only. Integration must deliberately
 carry that behavior in the normal HyperShift source/CRD distribution, preserve
 conversion CA information and avoid an accidental operator rollout just to update
-schema. Temporary personal-dev source/annotation freezes are operational safeguards,
-not product configuration to copy into shared defaults.
+schema.
 
 ## Validation and acceptance
 
@@ -743,18 +756,20 @@ not product configuration to copy into shared defaults.
 
 ### CLI and failure automation
 
-- Zero-write previews (including no journal), exact resources/grants/subjects,
+- Zero-write preflight (no cloud writes), exact resources/grants/subjects,
   collision/soft-delete refusal, schema/digest mismatch and worker unique-ID drift.
-- Permission-support defaults/TESTING policy/pagination; minimal SDK field masks,
-  etags, policy-v3/condition/audit preservation and no unsafe role/grant unions.
+- Permission-support defaults/TESTING warn-and-carry policy/pagination; minimal SDK
+  field masks, etags, policy-v3/condition/audit preservation and no unsafe role/grant
+  unions.
 - Complete related inventories, stale/future requirements, mixed CP/worker contracts,
   retained unverified history, unchanged plan fingerprints under status churn.
-- IAM denial/partial success, actual before/after response loss, process/fsync/save
-  failures, successful IAM with failed/uncertain assertion, idempotent readback and
-  guarded resume. No false success, duplicate assertion or record-only bypass.
+- IAM denial/partial success, actual before/after response loss, successful IAM with
+  failed/uncertain assertion, idempotent readback and convergent resume (a re-run
+  completes a partial run; the receipt is written exactly once, on every exit path).
+  No false success, duplicate assertion or record-only bypass.
 - Independent teardown/realm proof, foreign consumers, unknown POST, partial cleanup,
   IDs/owner drift, exact missing-bootstrap-firewall exception, other missing-resource
-  refusals, linked-only progress and unrelated-state/default-SA preservation.
+  refusals, receipt-driven progress and unrelated-state/default-SA preservation.
 
 ### Representative runtime matrix
 
@@ -791,11 +806,11 @@ the corresponding production use:
 |---|---|
 | Catalog authorization transition | GCP-1506 deliberately supplies the authenticated-read exemption. GCP-1406 owns Cedar grants and coordinated exemption removal with effective-access verification; it does not block interim catalog access. |
 | Single-baseline chart | Support immutable distinct boundary content before publishing different permission requirements |
-| Pending-intent requirements | Document safe withdraw/apply/resubmit or implement conservative unchanged-intent recovery; do not claim POC proved it |
+| Pending-intent requirements | Document safe withdraw/apply/resubmit or implement conservative unchanged-intent recovery |
 | Original Version aging | Stable realm identity or supported reference retention; no weakening of teardown realm proof |
 | Shared eligibility | Define fleet rollout/protection policy and validate the §12 inspection workflow (WP7 publishers; WP11 runbooks/tests). Visibility, closed write gates and maintenance exclusions are not execution holds |
 | Worker/account semantics | Upstream schema acceptance, exact SA propagation and bounded replacement supported; no default-SA creation/deletion |
-| Cleanup handoffs | Narrow absent-firewall recovery delivered in POC; present adopted-rule mismatch and standalone last-pool PDB behavior remain explicit |
+| Cleanup handoffs | Narrow absent-firewall recovery specified; present adopted-rule mismatch and standalone last-pool PDB behavior remain explicit |
 | Role support/security boundaries | Review TESTING permissions, optional feature coverage and broad project-role/shared-SA exposure; naming isolation separate |
 | Controller promotion | Remove excess main NodePool patch and broad DNS egress; verify endpoint/DNS configuration and readiness |
 | Validation depth | Finish functional/failure/restart/observability coverage rather than equate one upgrade with full runtime authorization proof |
@@ -805,7 +820,7 @@ module/CLI builds, compatible GitOps rollout with all consumers gated, supported
 backend concurrency guarantees, real required functional/upgrade/cleanup proof,
 monitored operations and user-facing recovery documentation. Jira/story status,
 stage deployment and human approvals follow the team's Definition of Done.
-Published POC branches and AI-review approvals alone do not satisfy those gates.
+Published branches and AI-review approvals alone do not satisfy those gates.
 
 ## Relationship to resource-name-prefix conditions
 
