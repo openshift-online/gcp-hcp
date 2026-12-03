@@ -97,6 +97,15 @@ These qualifiers must survive any summary of this directory.
   Neither is on `gcp-hcp` main at `fc05a28311b77436058818d035eeeb3fb9056e8e`.
   The archived runbook distinguishes those tooling paths from infra-repository
   paths and the relocated evidence directory.
+- **Current implementation path.** The implementation on PR #166 adds the opt-in
+  `bootstrap/gitops-operator/` Kustomize sibling in `gcp-hcp`, patterned after
+  `bootstrap/external-secrets/` and `bootstrap/argocd/`, as the replacement for
+  that renderer and assembler packaging. The active `bootstrap/kustomization.yaml`
+  does not reference it, so merging it activates no target; each target still
+  needs reviewed activation inputs. The pinned historical tooling above remains
+  evidence only and never became main-branch operating procedure. The archived
+  source-mapped records, `source-map.json`, and the GCP-1288 historical text are
+  unchanged.
 - **Sanitized records only.** This move copies the committed records. Raw logs,
   Terraform state, credentials and the engineer-retained GCP-1284 stop records
   are outside its scope.

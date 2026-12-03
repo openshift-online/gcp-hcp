@@ -1,0 +1,3 @@
+base/crds.yaml linguist-generated=true
+base/operator.yaml linguist-generated=true
+components/promoter-controller-config-crd/crd.yaml linguist-generated=true

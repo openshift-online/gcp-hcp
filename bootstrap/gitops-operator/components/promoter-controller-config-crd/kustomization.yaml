@@ -1,0 +1,23 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# Required operator dependency API (controllerconfigurations.promoter.argoproj.io)
+# for targets without an existing standalone upstream Promoter installation.
+# Never include this component on a brownfield global cluster where standalone
+# upstream Promoter owns the newer schema.
+resources:
+  - crd.yaml
+
+patches:
+  - target:
+      group: apiextensions.k8s.io
+      version: v1
+      kind: CustomResourceDefinition
+      name: controllerconfigurations.promoter.argoproj.io
+    patch: |-
+      apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      metadata:
+        name: controllerconfigurations.promoter.argoproj.io
+        annotations:
+          client.lifecycle.config.k8s.io/deletion: detach

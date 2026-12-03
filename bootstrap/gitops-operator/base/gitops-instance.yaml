@@ -1,0 +1,51 @@
+# Create-if-absent ArgoCD seed for operator-managed bootstrap.
+# Config Sync creates it once and leaves later day-two spec ownership to the
+# private argocd-config chart (mutation: ignore + deletion: detach).
+#
+# Activation overlays that supply per-target controller RBAC and namespace
+# prerequisites must append those resources to config.kubernetes.io/depends-on.
+apiVersion: argoproj.io/v1beta1
+kind: ArgoCD
+metadata:
+  name: gitops
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+  annotations:
+    client.lifecycle.config.k8s.io/mutation: ignore
+    client.lifecycle.config.k8s.io/deletion: detach
+    config.kubernetes.io/depends-on: apiextensions.k8s.io/CustomResourceDefinition/argocds.argoproj.io,apps/namespaces/gitops-operator/Deployment/openshift-gitops-operator-controller-manager
+spec:
+  defaultClusterScopedRoleDisabled: true
+  disableAdmin: true
+  usersAnonymousEnabled: false
+  resourceTrackingMethod: annotation
+  applicationSet:
+    enabled: true
+  notifications:
+    enabled: true
+  # Operator-managed Promoter and Source Hydrator stay off on every target.
+  # Standalone upstream Promoter owns promotion on global clusters.
+  promoter:
+    enabled: false
+  sourceHydrator:
+    enabled: false
+  # Mirrors bootstrap/argocd/argocd-cm-patch.yaml so argocd-server initializes
+  # its OIDC client consistently. As recorded in GCP-1283, Dex authproxy trusts
+  # X-Goog-Authenticated-User-Email and does not enforce allowedDomains itself;
+  # IAP/IAM admits the public login path. This seed adds neither signed-IAP
+  # assertion validation nor direct backend isolation (see README). A successful
+  # IAP login does not prove direct access is denied; existing target security
+  # requirements and owner disposition remain applicable.
+  sso:
+    provider: dex
+    dex:
+      config: |
+        connectors:
+          - type: authproxy
+            id: iap
+            name: Google Cloud IAP
+            config:
+              userHeader: X-Goog-Authenticated-User-Email
+              allowedDomains:
+                - redhat.com

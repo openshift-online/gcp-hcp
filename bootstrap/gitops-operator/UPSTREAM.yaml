@@ -1,0 +1,53 @@
+# Pinned upstream release inputs for OpenShift GitOps Operator on GKE (no OLM).
+# Consumed by update.sh (maintainer refreshes) and check.sh (offline image allowlist).
+#
+# Support status: pre-certification GKE validation only (GCP-1286 / GCP-1186).
+# Vendor GKE support/certification targets 1.23 and is tracked under GCP-1444.
+# Historical signature and release-artifact evidence is archived under
+# docs/gitops-migration/gcp-1286/.
+
+product: OpenShift GitOps
+version: "1.22.2"
+release: "7"
+csv: openshift-gitops-operator.v1.22.2
+advisory: RHBA-2026:83602
+
+bundle:
+  reference: registry.redhat.io/openshift-gitops-1/gitops-operator-bundle@sha256:2ba58c50f771c08bbc5a1d8572c7b058df55bc71667cc66026d42840eb4bee6d
+  sources:
+    upstream: https://github.com/redhat-developer/gitops-operator@cf32771491be2ed7f03d43d279171d6c265f2d2b
+    downstream: https://github.com/rh-gitops-midstream/release@219dafaaf0e9431f8b468b4932f337f3ce397058
+    argocdOperatorRbac: https://github.com/argoproj-labs/argocd-operator@a213c171036a
+
+# Exact SHA-256 digests of the 9 consumed OLM bundle manifests, plus the
+# v1beta1-only adapted argocds CRD (v1alpha1 and spec.conversion stripped).
+bundleFiles:
+  manifests/argoproj.io_argocds.yaml: 7b812b76b4e89b58df34cb34a47e4d97bc91ea13a1c7340148905a44a71843ef
+  manifests/argoproj.io_applications.yaml: 12386babf7f862f3572a0ab084305d638ffd7e80f5d04fb8c8fac805b98ef289
+  manifests/argoproj.io_applicationsets.yaml: 32c1583267fbc87ac8f19072089b16ff3b9e1c0d36aa526960e83921894145bb
+  manifests/argoproj.io_appprojects.yaml: 8e624d1fd1ddecd27066f6ba0ce9aa0b211a4fe50507d7566b940b399765c5ae
+  manifests/argoproj.io_rolloutmanagers.yaml: 808cd79f068ba3441d140105158f83d8973f96cd43c98976913401636c4dd4d4
+  manifests/argoproj.io_namespacemanagements.yaml: f30d969069497a084e29f9728003e911a034d1b1d0a9b4256f3a742935cf6004
+  manifests/argoproj.io_notificationsconfigurations.yaml: 3e23eae80d347ddfcd13be6a3f134df891d278fd4d0ca14fc15252f61c995293
+  manifests/promoter.argoproj.io_controllerconfigurations.yaml: 0da97d019103312748bf2feeaf9d375421ae4d42b47c888c79b9951111b614bb
+  manifests/gitops-operator.clusterserviceversion.yaml: 8a7d3dc82a8a8b285e66cb3ece49f17db0315fd717b78dee666172c812035ea1
+
+argocdsV1beta1Sha256: fb535d6cfd717046eff579d7bac5e12ce937a43d96fa4db5828baf65000ff0eb
+
+# Complete official 1.22.2-7 relatedImages tuple (15 distinct digest-pinned refs).
+allowedImages:
+  - registry.redhat.io/openshift-gitops-1/argo-rollouts-rhel9@sha256:061217a286fbf1296a5f121097ef50351f1e5381dac43e7c9345c81ae853ad78
+  - registry.redhat.io/openshift-gitops-1/argocd-agent-rhel9@sha256:040edd45c6d6153f7940063d3d5c6306d4f489a5c7db02ad3916ab40e7884511
+  - registry.redhat.io/openshift-gitops-1/argocd-extensions-rhel9@sha256:877d3f4fb8141729a9861aba8ab5c60a1fcb1b354ff040af2b978148da545af4
+  - registry.redhat.io/openshift-gitops-1/argocd-image-updater-rhel9@sha256:36c9f6ecef9a791ce91affee82e0c1f285d37235239bcbb5834b157bf2270e9e
+  - registry.redhat.io/openshift-gitops-1/argocd-promoter-extension-rhel9@sha256:cf9c1d9af3bd038692eb3de1e788819c9326155b6edcb8b8ef9c94815ec65b2a
+  - registry.redhat.io/openshift-gitops-1/argocd-rhel9@sha256:9aaeb618197e278fb95f812fed82dc9253fc4843b9e08d16288bb885859b0f1f
+  - registry.redhat.io/openshift-gitops-1/console-plugin-4-18-rhel9@sha256:70ecb0886c99f9427b7a464c956a38b46a0c1e1f07cb447f1106a224a07a8640
+  - registry.redhat.io/openshift-gitops-1/console-plugin-rhel9@sha256:e814cc4ad19806e71380bd6e6d3f6419fb6df2cfdac2b1fc781bc818678c1bb4
+  - registry.redhat.io/openshift-gitops-1/dex-rhel9@sha256:1294cf5c2d8ba1dcfe199511f1fbf11e219a8c6eedb698e47d1970484056ef60
+  - registry.redhat.io/openshift-gitops-1/gitops-promoter-rhel9@sha256:24871a04cad45b8fc3e82d2c1c26b7c6695315809c4f786cb254f219ca9ccda1
+  - registry.redhat.io/openshift-gitops-1/gitops-rhel9-operator@sha256:f5773d35e496a55999590024d1d8290e916c05d77ebdadcdc3263c29ea1a434a
+  - registry.redhat.io/openshift-gitops-1/gitops-rhel9@sha256:6530b754dfe2d9b5182e32a62d115c5613c064da59c900476570d6be82a4b16b
+  - registry.redhat.io/openshift-gitops-1/must-gather-rhel9@sha256:94438482f584c5b1c6acbdb37783352021fb89d747e238d0ee20d929c79080bb
+  - registry.redhat.io/openshift4/ose-haproxy-router-rhel9@sha256:c1a1301fa4175237d863c9e97057c786acb1453e487c2afa189345e76832cde8
+  - registry.redhat.io/rhel9/redis-7@sha256:8e0c52a2f304473c1f62d1112e116e0e8d541ed9cbeea86f6ece3318146be105

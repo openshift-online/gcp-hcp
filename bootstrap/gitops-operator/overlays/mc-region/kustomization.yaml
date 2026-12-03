@@ -1,0 +1,46 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Opt-in overlay for management-cluster and region targets (no standalone Promoter).
+# Includes controllerconfigurations.promoter.argoproj.io with deletion:detach
+# because the pinned 1.22 operator reconciler checks that API even with
+# spec.promoter.enabled=false.
+#
+# Not directly deployable on its own: an activation overlay must supply
+# SecretStore/gitops-registry-bootstrap-gcpsm (with the target environment's
+# global project ID) and the target's reviewed controller RBAC (GCP-1285 / GCP-1433).
+resources:
+  - ../../base
+
+components:
+  - ../../components/promoter-controller-config-crd
+
+patches:
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: openshift-gitops-operator-controller-manager
+      namespace: gitops-operator
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: openshift-gitops-operator-controller-manager
+        namespace: gitops-operator
+        annotations:
+          config.kubernetes.io/depends-on: apiextensions.k8s.io/CustomResourceDefinition/argocds.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/controllerconfigurations.promoter.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/namespacemanagements.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/notificationsconfigurations.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/rolloutmanagers.argoproj.io,external-secrets.io/namespaces/gitops-operator/ExternalSecret/redhat-registry-pull-secret
+  - target:
+      group: argoproj.io
+      version: v1beta1
+      kind: ArgoCD
+      name: gitops
+      namespace: argocd
+    patch: |-
+      apiVersion: argoproj.io/v1beta1
+      kind: ArgoCD
+      metadata:
+        name: gitops
+        namespace: argocd
+        annotations:
+          config.kubernetes.io/depends-on: apiextensions.k8s.io/CustomResourceDefinition/argocds.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/controllerconfigurations.promoter.argoproj.io,apps/namespaces/gitops-operator/Deployment/openshift-gitops-operator-controller-manager

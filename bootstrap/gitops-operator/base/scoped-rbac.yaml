@@ -1,0 +1,235 @@
+# Scoped operator RBAC for GKE (GCP-1286 / GCP-1433).
+#
+# The operator runs with defaultClusterScopedRoleDisabled: true and
+# CONTROLLER_CLUSTER_ROLE=gitops-hcp-controller-local /
+# SERVER_CLUSTER_ROLE=gitops-argocd-server.
+# - Controller ClusterRoles and namespace prerequisite RBAC are per-target and
+#   supplied by the activation overlay (GCP-1285 / GCP-1433).
+# - Server and ApplicationSet roles below are static across targets and track
+#   pinned argoproj-labs/argocd-operator@a213c171036a. Server Secret/ConfigMap
+#   create/list/watch/update is namespaced to argocd (GCP-1433); cluster-wide
+#   get/patch/delete remains under GCP-1429. Re-diff against upstream operator
+#   source on every operator upgrade.
+#
+# Note: omitting escalate on the operator manager ClusterRole works on GKE
+# because the OpenShift Config API is absent (so no SCC rules are appended).
+# Do not reuse this scoped RBAC layout on OpenShift without revisiting escalate.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gitops-argocd-server
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["get", "patch", "delete"]
+  # Cluster-wide get/patch/delete is retained here (also provided by the
+  # wildcard rule above) under GCP-1429. create/list/watch/update are namespaced
+  # to argocd by the Role below, matching the legacy bootstrap install.
+  - apiGroups: [""]
+    resources: ["secrets", "configmaps"]
+    verbs: ["get", "patch", "delete"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications", "applicationsets"]
+    verbs: ["create", "get", "list", "watch", "update", "delete", "patch"]
+  # AppProject writes are namespaced to argocd by gitops-argocd-server-local.
+  - apiGroups: ["argoproj.io"]
+    resources: ["appprojects"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs", "cronjobs/finalizers"]
+    verbs: ["create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gitops-argocd-server
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: gitops-argocd-server
+subjects:
+  - kind: ServiceAccount
+    name: gitops-argocd-server
+    namespace: argocd
+---
+# Namespaced server writes for argocd-server. Deliberately not named
+# "gitops-argocd-server": with SERVER_CLUSTER_ROLE set, the pinned operator
+# deletes its default namespaced Role/Binding of that name (reconcileRole).
+# This bootstrap-owned local name is static across targets and carries the
+# Secret/ConfigMap four verbs plus AppProject create/update in argocd,
+# matching legacy bootstrap/argocd install.yaml and the pinned namespaced
+# server policy (policyrule.go policyRuleForServer).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gitops-argocd-server-local
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+rules:
+  - apiGroups: [""]
+    resources: ["secrets", "configmaps"]
+    verbs: ["create", "list", "watch", "update"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["appprojects"]
+    verbs: ["create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gitops-argocd-server-local
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gitops-argocd-server-local
+subjects:
+  - kind: ServiceAccount
+    name: gitops-argocd-server
+    namespace: argocd
+---
+# Namespaced bind in argocd restricted by resourceNames to the exact five
+# component Roles that argocd-operator@a213c171036a reconciles and binds for
+# instance "gitops" (policyrule.go, applicationset.go, notifications.go) while
+# controller/server use custom ClusterRoles and commit-server/image-updater/
+# agent/promoter stay disabled. Re-diff on every operator upgrade.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openshift-gitops-operator-namespaced-bind
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles"]
+    verbs: ["bind"]
+    resourceNames:
+      - gitops-argocd-dex-server
+      - gitops-argocd-notifications-controller
+      - gitops-argocd-redis
+      - gitops-argocd-redis-ha
+      - gitops-applicationset-controller
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: openshift-gitops-operator-namespaced-bind
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: openshift-gitops-operator-namespaced-bind
+subjects:
+  - kind: ServiceAccount
+    name: openshift-gitops-operator-controller-manager
+    namespace: gitops-operator
+---
+# ApplicationSet controller RBAC (namespaced grant to the operator SA so its
+# Role Update passes Kubernetes escalation prevention in argocd).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openshift-gitops-operator-applicationset-grant
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications", "applicationsets", "applicationsets/finalizers"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["applicationsets/status"]
+    verbs: ["get", "patch", "update"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["appprojects"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "get", "list", "patch", "watch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create", "update", "delete", "get", "list", "patch", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps", "extensions"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: openshift-gitops-operator-applicationset-grant
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: openshift-gitops-operator-applicationset-grant
+subjects:
+  - kind: ServiceAccount
+    name: openshift-gitops-operator-controller-manager
+    namespace: gitops-operator
+---
+# Cluster-scoped ApplicationSet controller RBAC pre-declared so the operator
+# observes matching objects without needing cluster-wide bind for them.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gitops-argocd-argocd-applicationset-controller
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications", "applicationsets", "applicationsets/finalizers"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["appprojects"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["applicationsets/status"]
+    verbs: ["get", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "get", "list", "patch", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets", "configmaps"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["58ac56fa.applicationsets.argoproj.io"]
+    verbs: ["get", "update", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gitops-argocd-argocd-applicationset-controller
+  labels:
+    app.kubernetes.io/part-of: gke-bootstrap
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: gitops-argocd-argocd-applicationset-controller
+subjects:
+  - kind: ServiceAccount
+    name: gitops-applicationset-controller
+    namespace: argocd
