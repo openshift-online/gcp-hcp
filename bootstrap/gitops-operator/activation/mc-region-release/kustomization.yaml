@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Release stage (GCP-1289): release both Config Sync seeds and observe that
+# release before adoption. The operator manager stays at zero (handoff-quiesce
+# component) with no depends-on; final/ adopts at manager 1. Still retains
+# everything legacy bootstrap/ owns so this dir prunes nothing legacy owns.
+resources:
+  - ../../../../bootstrap/external-secrets
+  - ../../../../bootstrap/argocd
+  - ../../overlays/mc-region
+
+components:
+  - ../interim-parity-controller
+  - ../../../components/argocd-config-release
+  - ../handoff-quiesce

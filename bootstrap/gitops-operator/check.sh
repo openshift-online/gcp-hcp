@@ -20,7 +20,7 @@ kubectl kustomize "$REPO_ROOT/bootstrap" > "$TMP_DIR/bootstrap-active.yaml"
 for ov in mc-region global global-fresh; do
   kubectl kustomize "$SCRIPT_DIR/overlays/$ov" > "$TMP_DIR/$ov.yaml"
 done
-ACTIVATIONS="mc-region-handoff-quiesce mc-region global-handoff-quiesce global"
+ACTIVATIONS="mc-region-handoff-quiesce mc-region-release mc-region global-handoff-quiesce global-release global"
 for act in $ACTIVATIONS; do
   kubectl kustomize "$SCRIPT_DIR/activation/$act" > "$TMP_DIR/activation-$act.yaml"
 done
@@ -532,9 +532,10 @@ for ov in ("mc-region", "global", "global-fresh"):
 # reviewed interim-parity controller binding.
 legacy_ids = {obj_id(d) for d in active_docs}
 HANDOFF = {"mc-region-handoff-quiesce", "global-handoff-quiesce"}
+RELEASE = {"mc-region-release", "global-release"}
 FINAL = {"mc-region", "global"}
 PROMOTER_ID = "apiextensions.k8s.io/CustomResourceDefinition/controllerconfigurations.promoter.argoproj.io"
-for act in ("mc-region-handoff-quiesce", "mc-region", "global-handoff-quiesce", "global"):
+for act in ("mc-region-handoff-quiesce", "mc-region-release", "mc-region", "global-handoff-quiesce", "global-release", "global"):
     docs = load_docs(os.path.join(tmp_dir, f"activation-{act}.yaml"))
     ids = {obj_id(d) for d in docs}
 
@@ -569,11 +570,11 @@ for act in ("mc-region-handoff-quiesce", "mc-region", "global-handoff-quiesce", 
                 fail(f"activation/{act}: unresolved depends-on target {t}")
 
     mgr = next(d for d in docs if d.get("kind") == "Deployment" and d["metadata"]["name"] == "openshift-gitops-operator-controller-manager")
-    expected_replicas = 0 if act in HANDOFF else 1
+    expected_replicas = 1 if act in FINAL else 0
     if mgr["spec"].get("replicas") != expected_replicas:
         fail(f"activation/{act}: manager replicas must be {expected_replicas}, got {mgr['spec'].get('replicas')}")
-    if act in HANDOFF and "config.kubernetes.io/depends-on" in mgr["metadata"].get("annotations", {}):
-        fail(f"activation/{act}: handoff manager must not keep depends-on")
+    if act not in FINAL and "config.kubernetes.io/depends-on" in mgr["metadata"].get("annotations", {}):
+        fail(f"activation/{act}: non-final manager must not keep depends-on")
 
     legacy_workloads = [d for d in docs if d.get("kind") in ("Deployment", "StatefulSet") and d["metadata"].get("namespace") == "argocd"]
     if not legacy_workloads or not all(d["spec"].get("replicas") == 0 for d in legacy_workloads):
@@ -588,11 +589,11 @@ for act in ("mc-region-handoff-quiesce", "mc-region", "global-handoff-quiesce", 
         if not all(a.get("client.lifecycle.config.k8s.io/deletion") == "detach" for a in ann):
             fail(f"activation/{act}: seeds must carry deletion:detach")
         disabled = [a.get("configmanagement.gke.io/managed") == "disabled" for a in ann]
-        if act in FINAL:
-            if not all(disabled):
-                fail(f"activation/{act}: every seed must be released (managed:disabled)")
-        elif any(disabled):
-            fail(f"activation/{act}: handoff must not release either seed (managed:disabled)")
+        if act in HANDOFF:
+            if any(disabled):
+                fail(f"activation/{act}: handoff must not release either seed (managed:disabled)")
+        elif not all(disabled):
+            fail(f"activation/{act}: release/final must release every seed (managed:disabled)")
 
     role = next((d for d in docs if d.get("kind") == "ClusterRole" and d["metadata"]["name"] == "gitops-application-controller-interim-parity"), None)
     binding = next((d for d in docs if d.get("kind") == "ClusterRoleBinding" and d["metadata"]["name"] == "gitops-application-controller-interim-parity"), None)
@@ -603,6 +604,16 @@ for act in ("mc-region-handoff-quiesce", "mc-region", "global-handoff-quiesce", 
     ]:
         fail(f"activation/{act}: interim-parity binding must target argocd/gitops-argocd-application-controller")
     check_privileged_bindings(f"activation/{act}", docs)
+
+# Every allowlisted identity must match its inRepo classification: an in-repo
+# identity must be bound in a checked render, and an identity managed outside
+# this repository must not appear in one. Runs after every activation render.
+for entry in allowlist_doc["entries"]:
+    seen = (entry["kind"], entry["identity"]) in observed_priv
+    if entry["inRepo"] and not seen:
+        fail(f"allowlist: inRepo entry {entry['identity']} is not bound in any checked render")
+    if not entry["inRepo"] and seen:
+        fail(f"allowlist: non-inRepo entry {entry['identity']} is bound in a checked render")
 
 # D. Public repo hygiene: no real project IDs or personal identifiers. The
 # single reviewed exception is the digest-preserving image mirror prefix.
