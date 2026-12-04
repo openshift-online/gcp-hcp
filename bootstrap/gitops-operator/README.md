@@ -47,7 +47,7 @@ bootstrap/gitops-operator/update.sh --mirror --src-authfile /path/to/pull-secret
 overlay with the interim-parity controller binding; no private project IDs.
 Allowlisted images are mirror-copied with digests preserved to
 `us-docker.pkg.dev/gcp-hcp-commons/gcp-hcp-images/<path>@sha256:...`, so pods
-pull with node Workload Identity and no pull secret. Run `update.sh --mirror`
+pull with the node service account's Artifact Registry IAM access and no pull secret. Run `update.sh --mirror`
 after an upstream bump (never in CI). Day-two single-owner opt-in in
 `gcp-hcp-infra argocd-config` and the handoff/release protocol still apply.
 

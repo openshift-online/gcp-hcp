@@ -210,7 +210,7 @@ for ov in ("mc-region", "global", "global-fresh"):
         dep = deps[0]
         pod = dep["spec"]["template"]["spec"]
         if pod.get("imagePullSecrets"):
-            fail(f"{ov}: Deployment must not set imagePullSecrets (AR mirror uses node Workload Identity)")
+            fail(f"{ov}: Deployment must not set imagePullSecrets (AR mirror uses node service account IAM)")
         pod_sc = pod.get("securityContext") or {}
         if pod_sc.get("runAsNonRoot") is not True:
             fail(f"{ov}: Deployment pod must set runAsNonRoot: true")
@@ -587,9 +587,12 @@ for act in ("mc-region-handoff-quiesce", "mc-region", "global-handoff-quiesce", 
         ann = [s["metadata"].get("annotations", {}) for s in seeds]
         if not all(a.get("client.lifecycle.config.k8s.io/deletion") == "detach" for a in ann):
             fail(f"activation/{act}: seeds must carry deletion:detach")
-        managed_disabled = all(a.get("configmanagement.gke.io/managed") == "disabled" for a in ann)
-        if managed_disabled != (act in FINAL):
-            fail(f"activation/{act}: managed:disabled must be set only in final dirs")
+        disabled = [a.get("configmanagement.gke.io/managed") == "disabled" for a in ann]
+        if act in FINAL:
+            if not all(disabled):
+                fail(f"activation/{act}: every seed must be released (managed:disabled)")
+        elif any(disabled):
+            fail(f"activation/{act}: handoff must not release either seed (managed:disabled)")
 
     role = next((d for d in docs if d.get("kind") == "ClusterRole" and d["metadata"]["name"] == "gitops-application-controller-interim-parity"), None)
     binding = next((d for d in docs if d.get("kind") == "ClusterRoleBinding" and d["metadata"]["name"] == "gitops-application-controller-interim-parity"), None)

@@ -460,7 +460,7 @@ header = (
     "# no unused serviceaccounts/token create, no RBAC collection deletes, ENABLE_CONVERSION_WEBHOOK=\"false\",\n"
     "# WATCH_NAMESPACE=\"\", ARGOCD_CLUSTER_CONFIG_NAMESPACES=\"argocd\", untuned initial\n"
     "# manager resources, no imagePullSecrets; image refs use the digest-preserving\n"
-    "# mirror in UPSTREAM.yaml (node Workload Identity, no pull secret).\n"
+    "# mirror in UPSTREAM.yaml (node service account IAM, no pull secret).\n"
 )
 parts = []
 for d in docs:

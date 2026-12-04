@@ -5,7 +5,7 @@
 # no unused serviceaccounts/token create, no RBAC collection deletes, ENABLE_CONVERSION_WEBHOOK="false",
 # WATCH_NAMESPACE="", ARGOCD_CLUSTER_CONFIG_NAMESPACES="argocd", untuned initial
 # manager resources, no imagePullSecrets; image refs use the digest-preserving
-# mirror in UPSTREAM.yaml (node Workload Identity, no pull secret).
+# mirror in UPSTREAM.yaml (node service account IAM, no pull secret).
 apiVersion: v1
 kind: ServiceAccount
 metadata:
