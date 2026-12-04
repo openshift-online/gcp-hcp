@@ -3,7 +3,7 @@ kind: Kustomization
 
 # Release stage (GCP-1289): release both Config Sync seeds and observe that
 # release before adoption. The operator manager stays at zero (handoff-quiesce
-# component) with no depends-on; final adopts at manager 1. Still retains
+# component) with no depends-on; the final dir adopts at manager 1. Still retains
 # everything legacy bootstrap/ owns; overlays/global emits zero
 # promoter.argoproj.io objects.
 resources:

@@ -43,13 +43,21 @@ bootstrap/gitops-operator/update.sh --mirror --src-authfile /path/to/pull-secret
 
 ## Activation Overlays
 
-`activation/mc-region` and `activation/global` compose the matching public
-overlay with the interim-parity controller binding; no private project IDs.
+Per target, change one Config Sync directory per step:
+`activation/<target>-handoff-quiesce` → `activation/<target>-release` →
+`activation/<target>` (`mc-region` or `global`). Each dir retains everything
+legacy `bootstrap/` owns, composes the matching public overlay and the
+interim-parity controller binding, and needs no private project IDs.
 Allowlisted images are mirror-copied with digests preserved to
 `us-docker.pkg.dev/gcp-hcp-commons/gcp-hcp-images/<path>@sha256:...`, so pods
-pull with the node service account's Artifact Registry IAM access and no pull secret. Run `update.sh --mirror`
-after an upstream bump (never in CI). Day-two single-owner opt-in in
-`gcp-hcp-infra argocd-config` and the handoff/release protocol still apply.
+pull with the node service account's Artifact Registry IAM access and no pull
+secret; run `update.sh --mirror` after an upstream bump (never in CI).
+Do **not** select the final directory until Config Sync has released both
+seeds (`ArgoCD/gitops` and `argocd-cm` show
+`configmanagement.gke.io/managed: disabled`, disappear from the Config Sync
+inventory, and keep their UIDs). The `*-release` stage exists to observe that
+release before adoption; see the staged cutover runbook concept. Day-two
+single-owner opt-in in `gcp-hcp-infra argocd-config` still applies.
 
 ## Operational Boundaries
 
