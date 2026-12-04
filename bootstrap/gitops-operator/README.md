@@ -38,7 +38,7 @@ bootstrap/gitops-operator/update.sh --fetch --authfile /path/to/pull-secret
 bootstrap/gitops-operator/check.sh
 
 # Maintainer-only: mirror the allowlisted images with digests preserved.
-bootstrap/gitops-operator/update.sh --mirror --authfile /path/to/pull-secret
+bootstrap/gitops-operator/update.sh --mirror --src-authfile /path/to/pull-secret
 ```
 
 ## Activation Overlays
