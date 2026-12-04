@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Stage 2 (GCP-1289): retain everything legacy bootstrap/ owns, hand off the
+# two Config Sync seeds, stop all legacy Argo CD workloads and the operator
+# manager, and install the operator namespace/CRDs. Global-equivalent uses
+# overlays/global and zero promoter.argoproj.io objects.
+resources:
+  - ../../../../bootstrap/external-secrets
+  - ../../../../bootstrap/argocd
+  - ../../overlays/mc-region
+
+components:
+  - ../interim-parity-controller
+  - ../../../components/argocd-config-handoff
+  - ../handoff-quiesce
