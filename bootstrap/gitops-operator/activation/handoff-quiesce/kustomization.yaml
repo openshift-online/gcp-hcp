@@ -1,0 +1,48 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# Shared handoff-quiesce stage (GCP-1289): stop every legacy Argo CD workload
+# and the operator manager before the operator takes over. The six API writers
+# are argocd-application-controller (StatefulSet), argocd-server,
+# argocd-repo-server, argocd-dex-server, argocd-notifications-controller and
+# argocd-applicationset-controller; argocd-redis is the cache and is stopped
+# too. The operator manager also drops its depends-on edge so Config Sync can
+# create it while its CRDs/seeds are handed off. See
+# docs/ARGOCD_OPERATOR_CONFIGURATION.md:195 and GCP-1288_LIFECYCLE_REHEARSAL.md.
+patches:
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      namespace: argocd
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: not-used
+      spec:
+        replicas: 0
+  - target:
+      group: apps
+      version: v1
+      kind: StatefulSet
+      namespace: argocd
+    patch: |-
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: not-used
+      spec:
+        replicas: 0
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: openshift-gitops-operator-controller-manager
+      namespace: gitops-operator
+    patch: |-
+      - op: remove
+        path: /metadata/annotations/config.kubernetes.io~1depends-on
+      - op: add
+        path: /spec/replicas
+        value: 0

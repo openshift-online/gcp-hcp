@@ -1,12 +1,30 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-# Activation overlay for brownfield global targets (GCP-1289). Composes the
-# public global overlay (standalone Promoter preserved) with the interim-parity
-# controller binding; no project IDs, SecretStore or pull secret are required
-# because the allowlisted images are mirrored to Artifact Registry.
+# Stage 3G (GCP-1289): release the two Config Sync seeds and run the operator
+# manager on a brownfield global target. Still retains everything legacy
+# bootstrap/ owns; overlays/global emits zero promoter.argoproj.io objects.
 resources:
+  - ../../../../bootstrap/external-secrets
+  - ../../../../bootstrap/argocd
   - ../../overlays/global
 
 components:
   - ../interim-parity-controller
+  - ../../../components/argocd-config-release
+  - ../handoff-quiesce
+
+# Legacy Argo CD workloads stay at zero (replaced by the operator instance);
+# only the operator manager runs. depends-on stays removed from the handoff
+# stage because the CRDs/seeds already exist here.
+patches:
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: openshift-gitops-operator-controller-manager
+      namespace: gitops-operator
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1

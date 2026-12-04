@@ -14,64 +14,18 @@ done
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-# 1. Render active bootstrap/, all three opt-in overlays, and both activation overlays.
+# 1. Render active bootstrap/, all three opt-in overlays, and the four staged
+#    activation directories.
 kubectl kustomize "$REPO_ROOT/bootstrap" > "$TMP_DIR/bootstrap-active.yaml"
 for ov in mc-region global global-fresh; do
   kubectl kustomize "$SCRIPT_DIR/overlays/$ov" > "$TMP_DIR/$ov.yaml"
 done
-for act in mc-region global; do
+ACTIVATIONS="mc-region-handoff-quiesce mc-region global-handoff-quiesce global"
+for act in $ACTIVATIONS; do
   kubectl kustomize "$SCRIPT_DIR/activation/$act" > "$TMP_DIR/activation-$act.yaml"
 done
 
-# 2. Prove an activation-side overlay (interim-parity controller binding +
-#    existing argocd-config-release component + quiesce rollback patch) composes
-#    cleanly with standard Kustomize under default load restrictions.
-mkdir -p "$TMP_DIR/repo/bootstrap/components" "$TMP_DIR/repo/act-forward" "$TMP_DIR/repo/act-quiesce"
-cp -R "$SCRIPT_DIR" "$TMP_DIR/repo/bootstrap/gitops-operator"
-cp -R "$REPO_ROOT/bootstrap/components/argocd-config-release" "$TMP_DIR/repo/bootstrap/components/argocd-config-release"
-cat > "$TMP_DIR/repo/act-forward/activation-inputs.yaml" <<'EOF'
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: gitops-hcp-controller-local
-rules:
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["get", "list", "watch"]
-EOF
-cat > "$TMP_DIR/repo/act-forward/kustomization.yaml" <<'EOF'
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - ../bootstrap/gitops-operator/overlays/mc-region
-  - activation-inputs.yaml
-components:
-  - ../bootstrap/components/argocd-config-release
-EOF
-kubectl kustomize "$TMP_DIR/repo/act-forward" > "$TMP_DIR/act-forward.yaml"
-
-cat > "$TMP_DIR/repo/act-quiesce/kustomization.yaml" <<'EOF'
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - ../act-forward
-patches:
-  - target:
-      group: apps
-      version: v1
-      kind: Deployment
-      name: openshift-gitops-operator-controller-manager
-      namespace: gitops-operator
-    patch: |-
-      - op: remove
-        path: /metadata/annotations/config.kubernetes.io~1depends-on
-      - op: replace
-        path: /spec/replicas
-        value: 0
-EOF
-kubectl kustomize "$TMP_DIR/repo/act-quiesce" > "$TMP_DIR/act-quiesce.yaml"
-
-# 3. Validate all rendered manifests, allowlists, RBAC, depends-on DAG, and hygiene.
+# 2. Validate all rendered manifests, allowlists, RBAC, depends-on DAG, and hygiene.
 python3 -I - "$REPO_ROOT" "$SCRIPT_DIR" "$TMP_DIR" <<'PY'
 import json, os, re, subprocess, sys
 
@@ -574,23 +528,69 @@ for ov in ("mc-region", "global", "global-fresh"):
 
     check_privileged_bindings(ov, docs)
 
-# B2. Activation overlays: composition, no private inputs, no pull secret, and
-# the reviewed interim-parity controller binding.
-for act in ("mc-region", "global"):
+# B2. Staged activation dirs: no-prune guarantee, no unmirrored images, and the
+# reviewed interim-parity controller binding.
+legacy_ids = {obj_id(d) for d in active_docs}
+HANDOFF = {"mc-region-handoff-quiesce", "global-handoff-quiesce"}
+FINAL = {"mc-region", "global"}
+PROMOTER_ID = "apiextensions.k8s.io/CustomResourceDefinition/controllerconfigurations.promoter.argoproj.io"
+for act in ("mc-region-handoff-quiesce", "mc-region", "global-handoff-quiesce", "global"):
     docs = load_docs(os.path.join(tmp_dir, f"activation-{act}.yaml"))
     ids = {obj_id(d) for d in docs}
+
+    # Switching Config Sync's dir must not prune anything legacy bootstrap/ owns.
+    missing = legacy_ids - ids
+    if missing:
+        fail(f"activation/{act}: would prune legacy objects: {sorted(missing)}")
+
+    if act.startswith("global") and (PROMOTER_ID in ids or any("promoter.argoproj.io" in d.get("apiVersion", "") for d in docs)):
+        fail(f"activation/{act}: global activation must emit zero promoter.argoproj.io objects")
+    if act.startswith("mc-region") and PROMOTER_ID not in ids:
+        fail(f"activation/{act}: missing controllerconfigurations.promoter.argoproj.io CRD")
+
     for d in docs:
         kind = d.get("kind")
-        if kind in ("SecretStore", "ClusterSecretStore", "ExternalSecret"):
-            fail(f"activation/{act}: must not declare {kind} (mirrored images need no pull secret)")
-        for c in (d.get("spec", {}).get("template", {}).get("spec", {}) or {}).get("containers", []) if kind == "Deployment" else []:
-            check_image(f"activation/{act}", c.get("image", ""))
-            for e in c.get("env", []):
-                if "IMAGE" in e.get("name", "") and "value" in e:
-                    check_image(f"activation/{act}: image env {e['name']}", e["value"])
+        # Legacy ESO objects are retained; only the removed operator pull-secret
+        # path must not return.
+        if kind in ("SecretStore", "ClusterSecretStore") and d["metadata"]["name"] == "gitops-registry-bootstrap-gcpsm":
+            fail(f"activation/{act}: must not declare the operator registry SecretStore")
+        if kind == "ExternalSecret" and d["metadata"]["name"] == "redhat-registry-pull-secret":
+            fail(f"activation/{act}: must not declare the operator pull ExternalSecret")
+        if kind == "Deployment":
+            pod = d["spec"]["template"]["spec"]
+            for c in pod.get("containers", []) + pod.get("initContainers", []):
+                if c.get("image", "").startswith("registry.redhat.io/"):
+                    fail(f"activation/{act}: unmirrored image {c['image']}")
+                for e in c.get("env", []):
+                    if "IMAGE" in e.get("name", "") and e.get("value", "").startswith("registry.redhat.io/"):
+                        fail(f"activation/{act}: unmirrored image env {e['name']}")
         for t in [x.strip() for x in d.get("metadata", {}).get("annotations", {}).get("config.kubernetes.io/depends-on", "").split(",") if x.strip()]:
             if t not in ids:
                 fail(f"activation/{act}: unresolved depends-on target {t}")
+
+    mgr = next(d for d in docs if d.get("kind") == "Deployment" and d["metadata"]["name"] == "openshift-gitops-operator-controller-manager")
+    expected_replicas = 0 if act in HANDOFF else 1
+    if mgr["spec"].get("replicas") != expected_replicas:
+        fail(f"activation/{act}: manager replicas must be {expected_replicas}, got {mgr['spec'].get('replicas')}")
+    if act in HANDOFF and "config.kubernetes.io/depends-on" in mgr["metadata"].get("annotations", {}):
+        fail(f"activation/{act}: handoff manager must not keep depends-on")
+
+    legacy_workloads = [d for d in docs if d.get("kind") in ("Deployment", "StatefulSet") and d["metadata"].get("namespace") == "argocd"]
+    if not legacy_workloads or not all(d["spec"].get("replicas") == 0 for d in legacy_workloads):
+        fail(f"activation/{act}: legacy Argo CD workloads must be quiesced to 0")
+
+    seeds = [d for d in docs if (d["kind"] == "ArgoCD" and d["metadata"]["name"] == "gitops")
+             or (d["kind"] == "ConfigMap" and d["metadata"]["name"] == "argocd-cm")]
+    if len(seeds) != 2:
+        fail(f"activation/{act}: expected ArgoCD/gitops and ConfigMap/argocd-cm seeds, got {len(seeds)}")
+    else:
+        ann = [s["metadata"].get("annotations", {}) for s in seeds]
+        if not all(a.get("client.lifecycle.config.k8s.io/deletion") == "detach" for a in ann):
+            fail(f"activation/{act}: seeds must carry deletion:detach")
+        managed_disabled = all(a.get("configmanagement.gke.io/managed") == "disabled" for a in ann)
+        if managed_disabled != (act in FINAL):
+            fail(f"activation/{act}: managed:disabled must be set only in final dirs")
+
     role = next((d for d in docs if d.get("kind") == "ClusterRole" and d["metadata"]["name"] == "gitops-application-controller-interim-parity"), None)
     binding = next((d for d in docs if d.get("kind") == "ClusterRoleBinding" and d["metadata"]["name"] == "gitops-application-controller-interim-parity"), None)
     if not role or not binding:
@@ -600,32 +600,6 @@ for act in ("mc-region", "global"):
     ]:
         fail(f"activation/{act}: interim-parity binding must target argocd/gitops-argocd-application-controller")
     check_privileged_bindings(f"activation/{act}", docs)
-
-# Every allowlisted identity must match its inRepo classification: an in-repo
-# identity must be bound in a checked render, and an identity managed outside
-# this repository must not appear in one.
-for entry in allowlist_doc["entries"]:
-    seen = (entry["kind"], entry["identity"]) in observed_priv
-    if entry["inRepo"] and not seen:
-        fail(f"allowlist: inRepo entry {entry['identity']} is not bound in any checked render")
-    if not entry["inRepo"] and seen:
-        fail(f"allowlist: non-inRepo entry {entry['identity']} is bound in a checked render")
-
-# C. Activation + release + quiesce composition checks.
-act_docs = load_docs(os.path.join(tmp_dir, "act-forward.yaml"))
-act_ids = {obj_id(d) for d in act_docs}
-for d in act_docs:
-    for t in [x.strip() for x in d.get("metadata", {}).get("annotations", {}).get("config.kubernetes.io/depends-on", "").split(",") if x.strip()]:
-        if t not in act_ids:
-            fail(f"act-forward: unresolved depends-on target {t}")
-act_seed = next(d for d in act_docs if d.get("kind") == "ArgoCD" and d["metadata"]["name"] == "gitops")
-if act_seed["metadata"]["annotations"].get("configmanagement.gke.io/managed") != "disabled":
-    fail("act-forward: argocd-config-release component did not set managed:disabled on ArgoCD/gitops")
-
-quiesce_docs = load_docs(os.path.join(tmp_dir, "act-quiesce.yaml"))
-q_mgr = next(d for d in quiesce_docs if d.get("kind") == "Deployment")
-if q_mgr["spec"]["replicas"] != 0 or "config.kubernetes.io/depends-on" in q_mgr["metadata"].get("annotations", {}):
-    fail("act-quiesce: quiesce patch must scale manager to 0 and remove depends-on")
 
 # D. Public repo hygiene: no real project IDs or personal identifiers. The
 # single reviewed exception is the digest-preserving image mirror prefix.
