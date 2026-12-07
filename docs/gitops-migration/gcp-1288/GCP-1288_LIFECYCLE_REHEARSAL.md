@@ -164,7 +164,8 @@ temporary `C1` protections were removed declaratively by the legacy sync. Each
 elapsed interval starts at the recorded rollback decision and therefore excludes
 adoption setup and the human login window.
 
-Final source state after both windows: `refs/heads/rehearsal/gcp1288` and the
+Final source state after both windows: `refs/heads/rehearsal/gcp1288` (branch
+since deleted; its tip is preserved by tag `gcp-1288/rehearsal-final`) and the
 region login catalog are both at `d3b9c4bc67ea67da71c3b94b3df40a10d0cb6e4a`
 with tree `70ecd4d9…` equal to the private base tree; the MC login catalog stays
 at its own C3 `65a498ec…`. The private checkout is `25277be8…`, the public
