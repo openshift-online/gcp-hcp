@@ -1,0 +1,16 @@
+{
+  "apiVersion": "gcp.managed.openshift.io/v1",
+  "kind": "Role",
+  "metadata": {
+    "name": "keep-custom-role",
+    "namespace": "gke-gcp1503-roles-20261207-141816",
+    "labels": {
+      "experiment": "gcp-1503-delete"
+    }
+  },
+  "spec": {
+    "permissions": [
+      "cluster.get"
+    ]
+  }
+}

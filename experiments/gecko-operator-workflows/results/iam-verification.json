@@ -1,0 +1,10 @@
+{
+  "executor_project_bindings": [
+    {
+      "role": "roles/container.clusterViewer",
+      "condition": null
+    }
+  ],
+  "existing_project_bindings_unchanged": true,
+  "audit_configs_unchanged": true
+}

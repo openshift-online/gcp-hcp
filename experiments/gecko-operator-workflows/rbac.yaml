@@ -1,0 +1,25 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gecko-delete-experiment
+  labels:
+    experiment: gcp-1503
+rules:
+- apiGroups: ["gcp.managed.openshift.io"]
+  resources: ["rolebindings", "roles"]
+  verbs: ["delete", "get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gecko-delete-experiment
+  labels:
+    experiment: gcp-1503
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: gecko-delete-experiment
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: User
+  name: gecko-delete-experiment@dev-reg-na-ne2-gbarabasg163.iam.gserviceaccount.com

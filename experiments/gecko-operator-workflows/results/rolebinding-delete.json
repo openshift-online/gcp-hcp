@@ -1,0 +1,24 @@
+{
+  "namespace": "kube-gcp1503-exp-20261207-140139",
+  "started": "2026-12-07T14:02:29.842197+00:00",
+  "cleanup": {
+    "delete-me": "already absent",
+    "keep-me": "operator DELETE succeeded",
+    "fixture-readonly": "operator DELETE succeeded"
+  },
+  "execution": "projects/104268940915/locations/northamerica-northeast2/workflows/gecko-delete/executions/917f4f76-4306-40e0-a8ca-a8379c62e12b",
+  "workflow_revision": "000003-a08",
+  "execution_state": "SUCCEEDED",
+  "result": {
+    "name": "delete-me",
+    "project_namespace": "kube-gcp1503-exp-20261207-140139",
+    "status": "success"
+  },
+  "deleted_binding_not_found": true,
+  "survivor_entire_object_unchanged": true,
+  "only_expected_survivor": true,
+  "passed": true,
+  "cleanup_roles_empty": true,
+  "cleanup_namespace_empty": true,
+  "finished": "2026-12-07T14:02:47.925736+00:00"
+}

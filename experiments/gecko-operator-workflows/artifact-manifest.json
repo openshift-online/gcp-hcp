@@ -1,0 +1,96 @@
+{
+  "recorded_date": "2026-12-07",
+  "description": "Selected historical dev artifacts, copied byte-for-byte; paths identify original experiment artifact names, not runtime deployment paths.",
+  "artifacts": [
+    {
+      "path": "workflows/gecko-delete.yaml",
+      "source_artifact": "gecko-delete.yaml",
+      "sha256": "c90a078af3955c6d9767b1937210ce31600e0c6e6d1372727ba7b971d7408d20"
+    },
+    {
+      "path": "workflows/gecko-get.yaml",
+      "source_artifact": "gecko-get.yaml",
+      "sha256": "8b55f2536bcce6504d405f6ac028c0e89a019259fcd5837145211686554faaf7"
+    },
+    {
+      "path": "rbac.yaml",
+      "source_artifact": "rbac.yaml",
+      "sha256": "0f3fe949861cac41e9ffd9eb4f776875e40c8ee46ad762d77da3c4e7d34627ac"
+    },
+    {
+      "path": "historical/gecko-delete-rolebindings-only.yaml",
+      "source_artifact": "roles-extension-141740/previous-gecko-delete.yaml",
+      "sha256": "3568d86a2ce986616348ee94df24e40af079c81bfba064df472cf68e740a53ce"
+    },
+    {
+      "path": "historical/rbac-delete-rolebindings-only.yaml",
+      "source_artifact": "roles-extension-141740/previous-rbac.yaml",
+      "sha256": "80377e82e6f1dc1ce36e3b43d7f41f1a2db2af4de8acf5f9211a8fff577e20c0"
+    },
+    {
+      "path": "historical/rbac-delete-roles-and-rolebindings.yaml",
+      "source_artifact": "roles-extension-141740/rbac.yaml",
+      "sha256": "03c7cfa4b3f21bd65d140e19d343588c884ec43f45f9825f76b0c6394a8aeb0c"
+    },
+    {
+      "path": "fixtures/rolebinding-delete/fixture-role.json",
+      "source_artifact": "fixture-role.json",
+      "sha256": "7cb7b0b0ef30eb2113aa5ef366690b32341d86687bccac53cc6848dda618e74a"
+    },
+    {
+      "path": "fixtures/rolebinding-delete/delete-me.json",
+      "source_artifact": "delete-me.json",
+      "sha256": "15db0151ae4d70192105abc0f2372f4957468892a5ce17b2aa1604717c337424"
+    },
+    {
+      "path": "fixtures/rolebinding-delete/keep-me.json",
+      "source_artifact": "keep-me.json",
+      "sha256": "af06de2b7ed3382a97f6cee2d61eacb967186f29e1545448d13356016e360218"
+    },
+    {
+      "path": "fixtures/role-delete/delete-custom-role.json",
+      "source_artifact": "roles-extension-141740/delete-custom-role.json",
+      "sha256": "c76ead5fc222327c688739dd97f8176664c88d078c93b137f4a48029638d3e99"
+    },
+    {
+      "path": "fixtures/role-delete/keep-custom-role.json",
+      "source_artifact": "roles-extension-141740/keep-custom-role.json",
+      "sha256": "efed149612a9675b7599c5d9a1f642e1c4d343cfc84b5a5cbc0b3643a87eac9b"
+    },
+    {
+      "path": "fixtures/read/roles-fixture.json",
+      "source_artifact": "get-extension-142032/roles-fixture.json",
+      "sha256": "cfc63713af2d490165c3eb6abc41e255eca3e29ee246da4f37d9d9a609b537bf"
+    },
+    {
+      "path": "fixtures/read/rolebindings-fixture.json",
+      "source_artifact": "get-extension-142032/rolebindings-fixture.json",
+      "sha256": "6ee4ca4c5c93c6efdabf79958d1076caa25a50c2417fceeaba51177206eca5e7"
+    },
+    {
+      "path": "results/rolebinding-delete.json",
+      "source_artifact": "disposable-test-result.json",
+      "sha256": "92d0b09ebc0554604e1c65ee7a0e3523536ff57a42b3122bb3c0dabc1a0f6ecd"
+    },
+    {
+      "path": "results/role-delete.json",
+      "source_artifact": "roles-extension-141740/result.json",
+      "sha256": "2f0bf7ce6dc61a3dc6af18fd44fc932cdac1df238ac8ad5b0d9720d44145872f"
+    },
+    {
+      "path": "results/read.json",
+      "source_artifact": "get-extension-142032/result.json",
+      "sha256": "eb34f7fca720e86d4dc686dc101fabc758654b4021f7260e684a47805c096b7f"
+    },
+    {
+      "path": "results/iam-verification.json",
+      "source_artifact": "iam-verification.json",
+      "sha256": "2ef67119a7e47855f628b567df93a01dbf5361a4e5dba5db8d97c084f88dd8fe"
+    },
+    {
+      "path": "results/delete-input-validation.json",
+      "source_artifact": "input-validation-summary.json",
+      "sha256": "aead566ba7c6f82b3c4b52411c4e3580a485d2032f95b3ca85459f2a9a13c03f"
+    }
+  ]
+}

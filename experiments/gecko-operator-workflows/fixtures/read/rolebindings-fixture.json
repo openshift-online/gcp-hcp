@@ -1,0 +1,19 @@
+{
+  "apiVersion": "gcp.managed.openshift.io/v1",
+  "kind": "RoleBinding",
+  "metadata": {
+    "name": "read-fixture-binding",
+    "namespace": "gmp-gcp1503-read-20261207-142111",
+    "labels": {
+      "experiment": "gcp-1503-get"
+    }
+  },
+  "spec": {
+    "subject": "read-fixture-gmp-gcp1503-read-20261207-142111@example.invalid",
+    "roleRef": {
+      "kind": "Role",
+      "name": "read-fixture-role",
+      "apiGroup": "gcp.managed.openshift.io"
+    }
+  }
+}

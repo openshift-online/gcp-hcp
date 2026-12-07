@@ -1,0 +1,16 @@
+{
+  "apiVersion": "gcp.managed.openshift.io/v1",
+  "kind": "Role",
+  "metadata": {
+    "name": "fixture-readonly",
+    "namespace": "kube-gcp1503-exp-20261207-140139",
+    "labels": {
+      "experiment": "gcp-1503-delete"
+    }
+  },
+  "spec": {
+    "permissions": [
+      "cluster.get"
+    ]
+  }
+}

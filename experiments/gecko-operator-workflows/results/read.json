@@ -1,0 +1,35 @@
+{
+  "namespace": "gmp-gcp1503-read-20261207-142111",
+  "started": "2026-12-07T14:21:11.731706+00:00",
+  "checks": {
+    "roles-list": {
+      "passed": true,
+      "execution": "projects/104268940915/locations/northamerica-northeast2/workflows/gecko-get/executions/59d57ef3-bfb1-40ba-9e07-a16c92fafb22"
+    },
+    "roles-get": {
+      "passed": true,
+      "execution": "projects/104268940915/locations/northamerica-northeast2/workflows/gecko-get/executions/ae58aac6-33f9-4a49-979d-00e96180ccdf"
+    },
+    "rolebindings-list": {
+      "passed": true,
+      "execution": "projects/104268940915/locations/northamerica-northeast2/workflows/gecko-get/executions/119285c1-3121-483b-bdbc-eb4322354eaa"
+    },
+    "rolebindings-get": {
+      "passed": true,
+      "execution": "projects/104268940915/locations/northamerica-northeast2/workflows/gecko-get/executions/0e8e0896-8745-4bf9-a288-d0acf8e977c8"
+    },
+    "missing_objects_return_404": true,
+    "six_invalid_inputs_rejected": true,
+    "fixtures_entire_objects_unchanged": true,
+    "project_iam_unchanged": true,
+    "delete_workflow_unchanged": true
+  },
+  "cleanup": {
+    "rolebindings": "operator DELETE succeeded",
+    "roles": "operator DELETE succeeded"
+  },
+  "workflow_revision": "000001-194",
+  "passed": true,
+  "cleanup_empty": true,
+  "finished": "2026-12-07T14:22:10.305650+00:00"
+}

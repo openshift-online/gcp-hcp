@@ -1,0 +1,19 @@
+{
+  "apiVersion": "gcp.managed.openshift.io/v1",
+  "kind": "RoleBinding",
+  "metadata": {
+    "name": "delete-me",
+    "namespace": "kube-gcp1503-exp-20261207-140139",
+    "labels": {
+      "experiment": "gcp-1503-delete"
+    }
+  },
+  "spec": {
+    "subject": "delete-me-20261207-140139@example.invalid",
+    "roleRef": {
+      "kind": "Role",
+      "name": "fixture-readonly",
+      "apiGroup": "gcp.managed.openshift.io"
+    }
+  }
+}

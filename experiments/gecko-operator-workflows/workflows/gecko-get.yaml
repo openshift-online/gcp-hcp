@@ -1,0 +1,83 @@
+# TEMPORARY DEV EXPERIMENT. Intentionally not PAM-tagged.
+# List: {"resource_type":"roles","project_namespace":"example-project"}
+# Get:  {"resource_type":"rolebindings","project_namespace":"example-project","name":"example"}
+# Only roles/rolebindings in gcp.managed.openshift.io/v1; namespace required.
+# Omit name to list. Empty/null name is rejected, not treated as a list.
+# Returns API objects, including RoleBinding subjects, to authorized callers.
+# A list returns the API response as-is; metadata.continue is not auto-followed.
+main:
+  params: [args]
+  steps:
+    - validate_inputs:
+        switch:
+          - condition: ${get_type(args) != "map"}
+            raise: "Expected an input map"
+          - condition: ${not("resource_type" in args)}
+            raise: "Missing required parameter: resource_type"
+          - condition: ${get_type(args.resource_type) != "string"}
+            raise: "resource_type must be a string"
+          - condition: ${args.resource_type != "rolebindings" and args.resource_type != "roles"}
+            raise: "Unsupported resource_type; only rolebindings and roles are allowed"
+          - condition: ${not("project_namespace" in args)}
+            raise: "Missing required parameter: project_namespace"
+          - condition: ${get_type(args.project_namespace) != "string"}
+            raise: "project_namespace must be a nonempty string"
+          - condition: ${args.project_namespace == ""}
+            raise: "project_namespace must be a nonempty string"
+          - condition: ${args.project_namespace == "." or args.project_namespace == ".." or text.match_regex(args.project_namespace, "[/%?#[:cntrl:]]|\\x5c")}
+            raise: "project_namespace must be a safe single API path segment"
+    - optional_name:
+        switch:
+          - condition: ${"name" in args}
+            steps:
+              - validate_name:
+                  switch:
+                    - condition: ${get_type(args.name) != "string"}
+                      raise: "name must be a nonempty string when provided; omit it to list"
+                    - condition: ${args.name == ""}
+                      raise: "name must be a nonempty string when provided; omit it to list"
+                    - condition: ${args.name == "." or args.name == ".." or text.match_regex(args.name, "[/%?#[:cntrl:]]|\\x5c")}
+                      raise: "name must be a safe single API path segment"
+    - init:
+        assign:
+          - resource_type: ${args.resource_type}
+          - project_namespace: ${args.project_namespace}
+          - operation: list
+          - resource_path: '${"/apis/gcp.managed.openshift.io/v1/namespaces/" + project_namespace + "/" + resource_type}'
+    - select_get:
+        switch:
+          - condition: ${"name" in args}
+            steps:
+              - named_path:
+                  assign:
+                    - operation: get
+                    - resource_path: '${resource_path + "/" + args.name}'
+    - read_resource:
+        try:
+          call: gke.request
+          args:
+            project: ${sys.get_env("GOOGLE_CLOUD_PROJECT_ID")}
+            cluster_id: ${sys.get_env("CLUSTER_NAME")}
+            location: ${sys.get_env("CLUSTER_LOCATION")}
+            method: GET
+            path: ${resource_path}
+          result: response
+        except:
+          as: e
+          steps:
+            - return_error:
+                return:
+                  status: error
+                  operation: ${operation}
+                  resource_type: ${resource_type}
+                  project_namespace: ${project_namespace}
+                  name: ${map.get(args, "name")}
+                  error: "Gecko read failed"
+                  api_code: ${map.get(e, "code")}
+    - return_result:
+        return:
+          status: success
+          operation: ${operation}
+          resource_type: ${resource_type}
+          project_namespace: ${project_namespace}
+          data: ${response.body}
