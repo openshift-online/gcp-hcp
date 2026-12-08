@@ -36,7 +36,7 @@ entries:
   - id: gitops-application-controller
     identity: argocd/gitops-argocd-application-controller
     kind: ServiceAccount
-    inRepo: false
+    inRepo: true
 
   - id: gitops-operator-manager
     identity: gitops-operator/openshift-gitops-operator-controller-manager

@@ -6,9 +6,8 @@ kind: Kustomization
 # because the pinned 1.22 operator reconciler checks that API even with
 # spec.promoter.enabled=false.
 #
-# Not directly deployable on its own: an activation overlay must supply
-# SecretStore/gitops-registry-bootstrap-gcpsm (with the target environment's
-# global project ID) and the target's reviewed controller RBAC (GCP-1285 / GCP-1433).
+# Activation: `activation/mc-region` composes this overlay with the
+# interim-parity controller binding; no private project IDs or SecretStore.
 resources:
   - ../../base
 
@@ -29,7 +28,7 @@ patches:
         name: openshift-gitops-operator-controller-manager
         namespace: gitops-operator
         annotations:
-          config.kubernetes.io/depends-on: apiextensions.k8s.io/CustomResourceDefinition/argocds.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/controllerconfigurations.promoter.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/namespacemanagements.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/notificationsconfigurations.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/rolloutmanagers.argoproj.io,external-secrets.io/namespaces/gitops-operator/ExternalSecret/redhat-registry-pull-secret
+          config.kubernetes.io/depends-on: apiextensions.k8s.io/CustomResourceDefinition/argocds.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/controllerconfigurations.promoter.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/namespacemanagements.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/notificationsconfigurations.argoproj.io,apiextensions.k8s.io/CustomResourceDefinition/rolloutmanagers.argoproj.io
   - target:
       group: argoproj.io
       version: v1beta1

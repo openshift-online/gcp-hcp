@@ -9,11 +9,16 @@
 # Usage:
 #   ./update.sh --bundle-dir <dir containing manifests/> [--shared-crds-out <file>]
 #   ./update.sh --fetch [--authfile <file>] [--shared-crds-out <file>]
+#   ./update.sh --mirror [--src-authfile <file>]
 #
 # Notes:
 # - Never prints or persists registry credentials.
 # - Verifies SHA-256 digests of every consumed bundle file against UPSTREAM.yaml
 #   and rejects any CSV relatedImages entry outside UPSTREAM.yaml allowedImages.
+# - --mirror copies each allowedImages ref to UPSTREAM.yaml mirror.prefix with
+#   `skopeo copy --all --preserve-digests`, authenticating only the source
+#   (--src-authfile) and using the destination's gcloud credential helper. It is
+#   maintainer-only and never runs from check.sh or CI.
 # - Use --shared-crds-out only when retiring bootstrap/argocd/install.yaml or
 #   building an operator-only fresh-cluster parent (applications,
 #   applicationsets, appprojects CRDs).
@@ -36,17 +41,21 @@ sha256_of() {
 
 BUNDLE_DIR=""
 FETCH=0
+MIRROR=0
 AUTHFILE=""
+SRC_AUTHFILE=""
 SHARED_CRDS_OUT=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --bundle-dir) BUNDLE_DIR="${2:-}"; shift 2 ;;
     --fetch) FETCH=1; shift ;;
+    --mirror) MIRROR=1; shift ;;
     --authfile) AUTHFILE="${2:-}"; shift 2 ;;
+    --src-authfile) SRC_AUTHFILE="${2:-}"; shift 2 ;;
     --shared-crds-out) SHARED_CRDS_OUT="${2:-}"; shift 2 ;;
     -h|--help)
-      sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) die "unknown argument: $1" ;;
@@ -55,8 +64,52 @@ done
 
 for t in yq jq python3; do require_tool "$t"; done
 [[ -f "$UPSTREAM_FILE" ]] || die "missing $UPSTREAM_FILE"
-[[ ($FETCH -eq 1 && -z "$BUNDLE_DIR") || ($FETCH -eq 0 && -n "$BUNDLE_DIR") ]] \
-  || die "pass exactly one of --bundle-dir DIR or --fetch"
+if [[ $MIRROR -eq 1 ]]; then
+  [[ $FETCH -eq 0 && -z "$BUNDLE_DIR" && -z "$SHARED_CRDS_OUT" && -z "$AUTHFILE" ]] \
+    || die "--mirror cannot be combined with --fetch, --bundle-dir, --authfile or --shared-crds-out"
+else
+  [[ ($FETCH -eq 1 && -z "$BUNDLE_DIR") || ($FETCH -eq 0 && -n "$BUNDLE_DIR") ]] \
+    || die "pass exactly one of --bundle-dir DIR or --fetch"
+  [[ -z "$SRC_AUTHFILE" ]] || die "--src-authfile is only valid with --mirror"
+fi
+
+UPSTREAM_JSON="$(yq eval -o=json '.' "$UPSTREAM_FILE")"
+MIRROR_PREFIX="$(jq -er '.mirror.prefix' <<<"$UPSTREAM_JSON")"
+[[ "$MIRROR_PREFIX" == */ ]] || die "mirror.prefix must end with /"
+
+# Digest of a remote manifest/index without pulling layers.
+ref_digest() {
+  local ref="$1" digest
+  if command -v sha256sum >/dev/null 2>&1; then
+    digest="$(skopeo inspect --raw "docker://$ref" | sha256sum | awk '{print $1}')"
+  else
+    digest="$(skopeo inspect --raw "docker://$ref" | shasum -a 256 | awk '{print $1}')"
+  fi
+  printf 'sha256:%s' "$digest"
+}
+
+# --mirror: maintainer-only digest-preserving copy of the allowlisted images.
+# Source auth comes from --src-authfile; the destination uses the ambient
+# gcloud credential helper. Copies land on a digest-derived tag and must
+# resolve to the identical digest before the run continues.
+if [[ $MIRROR -eq 1 ]]; then
+  require_tool skopeo
+  [[ -z "$SRC_AUTHFILE" || -f "$SRC_AUTHFILE" ]] || die "src authfile not found: $SRC_AUTHFILE"
+  while IFS= read -r ref; do
+    [[ "$ref" == registry.redhat.io/*@sha256:* ]] || die "allowlisted ref is not digest-pinned on registry.redhat.io: $ref"
+    digest="${ref##*@}"
+    path="${ref#registry.redhat.io/}"
+    path="${path%@*}"
+    dest="${MIRROR_PREFIX}${path}:sha256-${digest#sha256:}"
+    COPY_ARGS=(copy --all --preserve-digests "docker://$ref" "docker://$dest")
+    [[ -n "$SRC_AUTHFILE" ]] && COPY_ARGS=(copy --src-authfile "$SRC_AUTHFILE" --all --preserve-digests "docker://$ref" "docker://$dest")
+    echo "mirror: $ref -> $dest"
+    skopeo "${COPY_ARGS[@]}" >/dev/null
+    actual="$(ref_digest "$dest")"
+    [[ "$actual" == "$digest" ]] || die "mirror digest mismatch for $dest: got $actual, expected $digest"
+  done < <(jq -r '.allowedImages[]' <<<"$UPSTREAM_JSON")
+  exit 0
+fi
 
 # Reject aliases of generated outputs before regeneration or fetching starts.
 if [[ -n "$SHARED_CRDS_OUT" ]]; then
@@ -76,8 +129,6 @@ fi
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
-
-UPSTREAM_JSON="$(yq eval -o=json '.' "$UPSTREAM_FILE")"
 
 if [[ $FETCH -eq 1 ]]; then
   require_tool skopeo
@@ -175,10 +226,17 @@ EOF
 # 3. Generate base/operator.yaml directly from the verified CSV (scoped RBAC,
 #    ENABLE_CONVERSION_WEBHOOK="false", WATCH_NAMESPACE="", untuned resources).
 printf '%s\n' "$CSV_JSON" > "$TMP_DIR/csv.json"
-python3 -I - "$SCRIPT_DIR/base/operator.yaml" "$TMP_DIR/csv.json" <<'PY'
+python3 -I - "$SCRIPT_DIR/base/operator.yaml" "$TMP_DIR/csv.json" "$MIRROR_PREFIX" <<'PY'
 import json, subprocess, sys
 
-out_path, csv_path = sys.argv[1], sys.argv[2]
+out_path, csv_path, mirror_prefix = sys.argv[1:4]
+
+def mirror(image):
+    # Registry refs are published only through the digest-preserving mirror.
+    if image.startswith("registry.redhat.io/"):
+        return mirror_prefix + image.split("registry.redhat.io/", 1)[1]
+    return image
+
 with open(csv_path) as f:
     csv = json.load(f)
 dep = csv["spec"]["install"]["spec"]["deployments"][0]
@@ -277,7 +335,7 @@ for e in mgr.get("env", []):
     name = e["name"]
     val = e.get("value", "")
     if "IMAGE" in name:
-        img_env[name] = val
+        img_env[name] = mirror(val)
     else:
         non_img_env[name] = val
 non_img_env["ENABLE_CONVERSION_WEBHOOK"] = "false"
@@ -367,13 +425,12 @@ docs = [
                     "labels": {"control-plane": "gitops-operator"},
                 },
                 "spec": {
-                    "imagePullSecrets": [{"name": "redhat-registry-pull-secret"}],
                     "securityContext": {"runAsNonRoot": True},
                     "serviceAccountName": "openshift-gitops-operator-controller-manager",
                     "terminationGracePeriodSeconds": 10,
                     "containers": [{
                         "name": "manager",
-                        "image": mgr["image"],
+                        "image": mirror(mgr["image"]),
                         "command": mgr["command"],
                         "args": mgr["args"],
                         "env": env_list,
@@ -402,7 +459,8 @@ header = (
     "# apps.openshift.io grant (GKE),\n"
     "# no unused serviceaccounts/token create, no RBAC collection deletes, ENABLE_CONVERSION_WEBHOOK=\"false\",\n"
     "# WATCH_NAMESPACE=\"\", ARGOCD_CLUSTER_CONFIG_NAMESPACES=\"argocd\", untuned initial\n"
-    "# manager resources.\n"
+    "# manager resources, no imagePullSecrets; image refs use the digest-preserving\n"
+    "# mirror in UPSTREAM.yaml (node service account IAM, no pull secret).\n"
 )
 parts = []
 for d in docs:
