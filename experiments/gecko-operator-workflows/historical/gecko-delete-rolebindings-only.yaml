@@ -1,0 +1,61 @@
+# TEMPORARY DEV EXPERIMENT. Intentionally not PAM-tagged.
+# Dedicated executor; only rolebindings is allow-listed.
+main:
+  params: [args]
+  steps:
+    - validate_inputs:
+        switch:
+          - condition: ${get_type(args) != "map"}
+            raise: "Expected an input map"
+          - condition: ${not("resource_type" in args)}
+            raise: "Missing required parameter: resource_type"
+          - condition: ${get_type(args.resource_type) != "string"}
+            raise: "resource_type must be a string"
+          - condition: ${args.resource_type != "rolebindings"}
+            raise: "Unsupported resource_type; only rolebindings is allowed"
+          - condition: ${not("project_namespace" in args)}
+            raise: "Missing required parameter: project_namespace"
+          - condition: ${get_type(args.project_namespace) != "string"}
+            raise: "project_namespace must be a nonempty string"
+          - condition: ${args.project_namespace == ""}
+            raise: "project_namespace must be a nonempty string"
+          - condition: ${args.project_namespace == "." or args.project_namespace == ".." or text.match_regex(args.project_namespace, "[/%?#[:cntrl:]]|\\x5c")}
+            raise: "project_namespace must be a safe single API path segment"
+          - condition: ${not("name" in args)}
+            raise: "Missing required parameter: name"
+          - condition: ${get_type(args.name) != "string"}
+            raise: "name must be a nonempty string"
+          - condition: ${args.name == ""}
+            raise: "name must be a nonempty string"
+          - condition: ${args.name == "." or args.name == ".." or text.match_regex(args.name, "[/%?#[:cntrl:]]|\\x5c")}
+            raise: "name must be a safe single API path segment"
+    - init:
+        assign:
+          - project_namespace: ${args.project_namespace}
+          - name: ${args.name}
+          - resource_path: '${"/apis/gcp.managed.openshift.io/v1/namespaces/" + project_namespace + "/rolebindings/" + name}'
+    - delete_binding:
+        try:
+          call: gke.request
+          args:
+            project: ${sys.get_env("GOOGLE_CLOUD_PROJECT_ID")}
+            cluster_id: ${sys.get_env("CLUSTER_NAME")}
+            location: ${sys.get_env("CLUSTER_LOCATION")}
+            method: DELETE
+            path: ${resource_path}
+        except:
+          as: e
+          steps:
+            - return_error:
+                return:
+                  status: error
+                  project_namespace: ${project_namespace}
+                  name: ${name}
+                  # Do not return connector payloads or subject information.
+                  error: "Gecko RoleBinding deletion failed"
+                  api_code: ${map.get(e, "code")}
+    - return_result:
+        return:
+          status: success
+          project_namespace: ${project_namespace}
+          name: ${name}

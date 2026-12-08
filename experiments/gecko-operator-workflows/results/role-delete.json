@@ -1,0 +1,24 @@
+{
+  "namespace": "gke-gcp1503-roles-20261207-141816",
+  "started": "2026-12-07T14:18:16.946458+00:00",
+  "cleanup": {
+    "delete-custom-role": "already absent",
+    "keep-custom-role": "operator DELETE succeeded"
+  },
+  "workflow_revision": "000004-f63",
+  "execution": "projects/104268940915/locations/northamerica-northeast2/workflows/gecko-delete/executions/2cfe3dc8-b6cb-401f-b6cd-c6e43bad1892",
+  "execution_state": "SUCCEEDED",
+  "result": {
+    "name": "delete-custom-role",
+    "project_namespace": "gke-gcp1503-roles-20261207-141816",
+    "resource_type": "roles",
+    "status": "success"
+  },
+  "deleted_role_not_found": true,
+  "control_role_entire_object_unchanged": true,
+  "routing_and_negative_tests_passed": true,
+  "project_iam_unchanged": true,
+  "passed": true,
+  "cleanup_roles_empty": true,
+  "finished": "2026-12-07T14:19:04.294017+00:00"
+}

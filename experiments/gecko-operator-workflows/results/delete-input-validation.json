@@ -1,0 +1,104 @@
+{
+  "input-empty-name": {
+    "context": "RuntimeError: \"name must be a nonempty string\"\nin step \"validate_inputs\", routine \"main\", line: 28",
+    "payload": "\"name must be a nonempty string\"",
+    "stackTrace": {
+      "elements": [
+        {
+          "position": {
+            "column": "13",
+            "length": "9",
+            "line": "28"
+          },
+          "routine": "main",
+          "step": "validate_inputs"
+        }
+      ]
+    }
+  },
+  "input-encoded": {
+    "context": "RuntimeError: \"name must be a safe single API path segment\"\nin step \"validate_inputs\", routine \"main\", line: 30",
+    "payload": "\"name must be a safe single API path segment\"",
+    "stackTrace": {
+      "elements": [
+        {
+          "position": {
+            "column": "13",
+            "length": "9",
+            "line": "30"
+          },
+          "routine": "main",
+          "step": "validate_inputs"
+        }
+      ]
+    }
+  },
+  "input-nul": {
+    "context": "RuntimeError: \"name must be a safe single API path segment\"\nin step \"validate_inputs\", routine \"main\", line: 30",
+    "payload": "\"name must be a safe single API path segment\"",
+    "stackTrace": {
+      "elements": [
+        {
+          "position": {
+            "column": "13",
+            "length": "9",
+            "line": "30"
+          },
+          "routine": "main",
+          "step": "validate_inputs"
+        }
+      ]
+    }
+  },
+  "input-null-namespace": {
+    "context": "RuntimeError: \"project_namespace must be a nonempty string\"\nin step \"validate_inputs\", routine \"main\", line: 18",
+    "payload": "\"project_namespace must be a nonempty string\"",
+    "stackTrace": {
+      "elements": [
+        {
+          "position": {
+            "column": "13",
+            "length": "9",
+            "line": "18"
+          },
+          "routine": "main",
+          "step": "validate_inputs"
+        }
+      ]
+    }
+  },
+  "input-path-escape": {
+    "context": "RuntimeError: \"name must be a safe single API path segment\"\nin step \"validate_inputs\", routine \"main\", line: 30",
+    "payload": "\"name must be a safe single API path segment\"",
+    "stackTrace": {
+      "elements": [
+        {
+          "position": {
+            "column": "13",
+            "length": "9",
+            "line": "30"
+          },
+          "routine": "main",
+          "step": "validate_inputs"
+        }
+      ]
+    }
+  },
+  "input-unsupported": {
+    "context": "RuntimeError: \"Unsupported resource_type; only rolebindings is allowed\"\nin step \"validate_inputs\", routine \"main\", line: 14",
+    "payload": "\"Unsupported resource_type; only rolebindings is allowed\"",
+    "stackTrace": {
+      "elements": [
+        {
+          "position": {
+            "column": "13",
+            "length": "9",
+            "line": "14"
+          },
+          "routine": "main",
+          "step": "validate_inputs"
+        }
+      ]
+    }
+  }
+}
