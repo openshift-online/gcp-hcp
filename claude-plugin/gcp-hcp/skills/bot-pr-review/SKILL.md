@@ -19,8 +19,29 @@ two separate tracks:
    require before the PR can merge.
 
 Do not collapse these tracks into a single “looks good” conclusion. A PR can
-have no substantive code findings and still be blocked by labels, CI, review,
-or repository workflow requirements.
+have no substantive code findings and still be blocked by labels, CI, or
+repository workflow requirements.
+
+## Review timing
+
+This skill runs **before** human review. Assume that no **post-review gate**
+has been satisfied yet. Post-review gates are:
+
+- `lgtm`, `approved`, and GitHub review approvals;
+- `verified` (QA verification, added after review);
+- assigned reviewers or approvers;
+- CI that only starts after `/lgtm` or `/pipeline required`, such as
+  cloud-consuming E2E jobs and `ci/pipeline-gate`;
+- a Tide context that is pending only because of the items above.
+
+A missing post-review gate is the normal state, not a finding. Do not mention
+it, list it as a blocker, let it change the verdict, or add "get an lgtm",
+"obtain verification", or "confirm the pipeline gate reports" as a next step.
+
+Still report review-related problems that the author can act on now, for
+example a `do-not-merge/*` or `needs-rebase` label, a changes-requested
+review or unresolved review thread, or missing OWNERS coverage for a changed
+path.
 
 ## Operating rules
 
@@ -92,14 +113,10 @@ Separate these categories in the report:
 - **Informational labels:** labels that describe ownership, area, severity, or
   automation but are not independently proven to block merging.
 
-For Prow/Tide repositories, `approved` and `lgtm` are common gates, but do not
-call them required without checking the repo/branch configuration. A pending
-Tide context may be expected before `lgtm` and `approved` are present; do not
-report that pending context as a failing pre-review check without evidence.
-
-Do not infer that a GitHub approval is equivalent to `lgtm` unless the current
-repo configuration says reviews act as LGTM. Report missing approver,
-reviewer, or owner coverage separately from missing labels.
+For Prow/Tide repositories, do not report missing post-review gates (see
+[Review timing](#review-timing)). If Tide names a different missing gate (for
+example `jira/valid-reference`, `area/*`, or a blocking label), report that
+gate.
 
 ### Checks and status contexts
 
@@ -121,8 +138,8 @@ or **unknown**. Use the exact context name and head SHA. Apply these rules:
   passed only when the final result succeeded for the current tested commit.
 
 When the repository exposes a Tide status, use its details to identify the
-next missing gate. Do not replace Tide's current explanation with a generic
-checklist.
+next missing gate, ignoring post-review gates. Do not replace Tide's
+current explanation with a generic checklist.
 
 ### Jira and PR conventions
 
@@ -140,15 +157,16 @@ from the PR and repository configuration before reporting a gate.
 
 ### `openshift/hypershift`
 
-- Check Prow and GitHub Actions results, plus labels commonly used here
-  (`approved`, `lgtm`, `verified`, `jira/valid-reference`, and an applicable
-  `area/*` label). Confirm which labels are required for the PR's base branch
-  against the current repository/Tide configuration before reporting one as a
-  missing gate. Also check current blockers such as
-  `do-not-merge/needs-area` or `needs-rebase`.
-- HyperShift contributor guidance says cloud-consuming E2E jobs are gated
-  behind `/lgtm`; verify the current job configuration and status before
-  treating a pending E2E job before LGTM as a failure or merge blocker.
+- Check Prow and GitHub Actions results, plus non-review labels commonly used
+  here (`jira/valid-reference` and an applicable `area/*` label). Confirm
+  which labels are required for the PR's base branch against the current
+  repository/Tide configuration before reporting one as a missing gate. Also
+  check current blockers such as `do-not-merge/needs-area` or `needs-rebase`.
+  `verified` is a post-review gate; do not report it as missing.
+- Cloud-consuming E2E jobs and `ci/pipeline-gate` are second-phase CI that
+  starts after `/lgtm` or `/pipeline required`. If they have not run, that is
+  expected; report only second-phase results that actually ran and failed for
+  the current head SHA.
 - Check the Jira-in-title/`NO-JIRA:` convention, imperative conventional commit
   subjects, reviewer/approver coverage, and the `make pre-commit` expectation.
 - For changes to pull secrets, ignition, MachineConfigs, or NodePool config
@@ -291,43 +309,93 @@ Review the changed code and its surrounding call sites in this order:
 
 Report only actionable findings. For each finding include:
 
-- severity (`P0` through `P3`),
-- exact file and line or a tight line range,
+- severity (`P0` through `P3`, defined below),
+- the path from the repository root and a line or tight line range (for
+  example `control-plane-operator/controllers/foo/foo.go:120-134`, not
+  `foo.go:120`); link to the line in the PR diff when the runtime supports it,
 - the concrete failure mode and impact,
 - the smallest fix or decision needed, and
 - evidence from the diff or relevant source.
+
+Severity levels:
+
+- **P0:** must not merge. Causes data loss, a security exposure, a production
+  outage, or breaks existing clusters or the fleet.
+- **P1:** must fix before merge. A correctness bug in the changed behavior, a
+  missing or broken error path, a stuck or leaked resource, or a test gap that
+  hides one of these.
+- **P2:** should fix or be decided explicitly before merge. Unclear scope,
+  wider permissions than needed, misleading docs or runbooks, or a missing
+  test for a likely edge case.
+- **P3:** optional improvement. Low-risk clarity, naming, or maintainability
+  issues. Report a P3 only when it is clearly worth the reviewer's time.
 
 Do not report a style preference as a blocker. If no substantive findings are
 found, say so explicitly and state the review scope and remaining validation
 limits.
 
+### Open questions
+
+Report unresolved design questions separately from findings. These are
+current, unresolved review threads or PR discussion points where maintainers
+have not agreed on a decision, and where the diff alone cannot settle whether
+the code is right. For each one, give the topic, what the current change does
+and does not cover, and the decision needed. Skip outdated or resolved
+threads, and skip threads that only repeat one of your findings.
+
 ## Required response format
 
 Keep the channel response concise and put evidence behind links where the
-runtime supports them.
+runtime supports them. Code review comes first because it is the main output
+of the review.
 
 ```markdown
-## Merge readiness
-- Repository/base/head: `owner/repo`, `base`, `<head SHA>`
-- Verdict: `Ready`, `Blocked`, or `Unknown` (first-pass assessment only)
-- Required labels/reviews: present, missing, or unverified
-- CI/status: exact failing, pending, skipped, and passing contexts for the head SHA
-- Blocking conditions: concrete blockers, or `none found`
-- Next steps: ordered actions for the author/reviewer
+**Review of** `owner/repo#123` → `base` at `<12-character head SHA>`
+**Verdict:** `Ready for review`, `Blocked`, or `Unknown`
 
 ## Code review
-- [P1] `path/to/file:line` — failure mode, impact, and smallest fix.
+- [P1] `path/from/repo/root.go:120-134` — failure mode, impact, and smallest
+  fix.
 - `No substantive findings in the reviewed diff.`
 
+## Open questions
+- Topic — what the change covers, what it leaves open, and the decision
+  needed. Omit this section when there are none.
+
+## Merge readiness
+- Labels: missing pre-review labels or blocking labels only.
+- CI: name only failing, pending, stale, or unexpectedly skipped contexts.
+  Name second-phase CI only when it failed on the current head SHA; never list
+  it as pending, stale, or skipped. Summarize checks that passed on the
+  current head SHA as a count, for example `8 other checks passed.` Do not
+  count pending, stale, skipped, or unreported checks as passed.
+- Next steps: ordered actions for the author.
+
 ## Limits
-- State anything not verified: inaccessible configuration, pending E2E, stale
-  status, unavailable workspace test, or missing runtime/architecture context.
+- One or two points specific to this PR.
 ```
 
-Use `Unknown` instead of `Ready` whenever a required source of truth could not
-be inspected. “No substantive findings” means only that no actionable defect
-was found in the reviewed diff; it does not mean the PR is approved or safe to
-merge.
+Rules for the format:
+
+- `Blocked` means the author must fix something: a P0 or P1 finding, a failing
+  required check, a blocking label, a missing pre-review label, an outstanding
+  changes-requested review, or an unresolved review thread that needs author
+  action. It never means a missing post-review gate. A first-pass verdict does
+  not approve the PR.
+- Do not list passing checks by name, and do not explain why a check you are
+  not reporting is fine.
+- Shorten the head SHA to 12 characters; full SHAs are noise in a channel.
+- In **Limits**, list only things specific to this PR that a reviewer should
+  know, for example "the live GCP validation in the PR description ran on an
+  earlier head" or "the org plan was not run because org config is applied
+  manually." Do not describe your own process or tool use: do not say that the
+  review was read-only, that no GitHub changes were made, or that no tests
+  were run.
+
+Use `Unknown` instead of `Ready for review` whenever a required source of
+truth could not be inspected. “No substantive findings” means only that no
+actionable defect was found in the reviewed diff; it does not mean the PR is
+approved or safe to merge.
 
 ## Integration note
 
