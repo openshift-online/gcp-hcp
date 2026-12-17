@@ -39,9 +39,12 @@ it, list it as a blocker, let it change the verdict, or add "get an lgtm",
 "obtain verification", or "confirm the pipeline gate reports" as a next step.
 
 Still report review-related problems that the author can act on now, for
-example a `do-not-merge/*` or `needs-rebase` label, a changes-requested
-review or unresolved review thread, or missing OWNERS coverage for a changed
-path.
+example a `do-not-merge/*` or `needs-rebase` label, or a changes-requested
+review or unresolved review thread.
+
+Approver and OWNERS coverage are part of human review, so do not check or
+report them. If the diff itself changes an `OWNERS` file, review that change
+like any other code.
 
 ## Operating rules
 
