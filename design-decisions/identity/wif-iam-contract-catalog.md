@@ -97,8 +97,8 @@ Contract invariants enforced by this decision:
   worker upgrades, additive role updates, coexistence and owned cleanup. The
   [inventory](../../experiments/wifconfigtemplate-integration-inventory/README.md#poc-results-and-limits)
   records the tested paths and their limits; it is not production-readiness proof.
-  Delivery status is maintained in the
-  [implementation plan](../../implementation-plans/wifconfigtemplate-catalog-and-iam-lifecycle.md#delivery-status-and-tracking).
+  The current design is specified in the
+  [implementation plan](../../implementation-plans/wifconfigtemplate-catalog-and-iam-lifecycle.md).
 * **Comparison**: The alternatives fail respectively on pinning and audit
   (1), validation and canonicalization (2), authority and lifecycle control
   (3), and least privilege (4). The typed catalog combines admission validation,
