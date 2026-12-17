@@ -171,7 +171,7 @@ from the PR and repository configuration before reporting a gate.
   expected; report only second-phase results that actually ran and failed for
   the current head SHA.
 - Check the Jira-in-title/`NO-JIRA:` convention, imperative conventional commit
-  subjects, reviewer/approver coverage, and the `make pre-commit` expectation.
+  subjects, and the `make pre-commit` expectation.
 - For changes to pull secrets, ignition, MachineConfigs, or NodePool config
   hashes, review fleet-wide rollout and existing-cluster migration impact.
 - Read the closest nested guidance for API, control-plane, E2E, or other
