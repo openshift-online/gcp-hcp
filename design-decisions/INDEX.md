@@ -8,6 +8,7 @@ Decision records organized by topic. Use [TEMPLATE.md](TEMPLATE.md) when adding 
 |----------|---------|
 | [gke-container-platform](infrastructure/gke-container-platform.md) | GKE as the container platform (not OpenShift) |
 | [gcp-folder-project-hierarchy](infrastructure/gcp-folder-project-hierarchy.md) | Environment-first GCP folder and project hierarchy |
+| [gcp-hcp-project-tagging](infrastructure/gcp-hcp-project-tagging.md) | Proposed: organization-defined accounting Tags with Terraform-managed folder bindings and inherited project coverage |
 | [regional-independence-architecture](infrastructure/regional-independence-architecture.md) | Regions operate independently with minimal cross-region dependencies |
 | [zero-egress-worker-nodes](infrastructure/zero-egress-worker-nodes.md) | Proposed: zero-egress worker nodes using GAR, VM identity and credential helpers |
 | [gke-fleet-management](infrastructure/gke-fleet-management.md) | GKE Fleet for cluster bootstrap without external network access |
