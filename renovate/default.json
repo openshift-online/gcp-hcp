@@ -35,6 +35,8 @@
       },
       {
         "matchPackageNames": [
+          "github.com/openshift/hypershift/api",
+          "github.com/openshift/hypershift/api/**",
           "github.com/openshift-online/kube-applier-gcp",
           "github.com/openshift-online/kube-applier-gcp/**",
           "github.com/openshift-online/gecko",
