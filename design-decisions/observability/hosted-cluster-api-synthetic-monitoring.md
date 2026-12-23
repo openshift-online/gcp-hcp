@@ -44,7 +44,7 @@ That means **no per-cluster resources**: no PSC endpoints, no Service Directory 
     - `clusters-<clusterID>-<name>/private-router` for the internal LB, in both access modes;
     - `clusters-<clusterID>-<name>/router` for the external LB, PublicAndPrivate only.
   - When the cluster's API hostname is sent as SNI, the router serves the cluster's publicly trusted certificate (Let's Encrypt via cert-manager, 90-day duration, renewed at 30 days remaining).
-  - HyperShift exports per-cluster metrics keyed by `_id` (= cluster ID), including `hypershift_cluster_limited_support_enabled` and `hypershift_cluster_silence_alerts`. The existing `hcp:cluster:alertable` recording rule is built from them: 0 for silenced and limited-support clusters.
+  - HyperShift exports per-cluster metrics keyed by `_id` (= cluster ID), including `hypershift_cluster_limited_support_enabled` and `hypershift_cluster_silence_alerts`. The `hcp:cluster:suppressed` recording rule is built from them: it has a series, with a `reason` label, for each suppressed cluster. See [hosted-cluster-alert-suppression.md](hosted-cluster-alert-suppression.md).
 
 ## Alternatives Considered
 
@@ -195,14 +195,14 @@ Nothing is created per hosted cluster. A new cluster is probed from the first ru
 
 All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC project, routed to PagerDuty and the diagnose agent per the [integrated alerting framework](integrated-alerting-framework.md). In the queries below, `UP` stands for `{"__name__"="custom.googleapis.com/hcp/api_up","monitored_resource"="global"}`.
 
-* **Lifecycle** is handled by the prober: creating and deleting clusters write no `api_up` sample, so nothing can alert on them. Silenced and limited-support clusters are handled in the alert, through the existing `hcp:cluster:alertable` rule.
-* **Eligible probes.** `ELIGIBLE` is the per-(cluster, path) `api_up` series for clusters that should page. It fails open: a cluster is dropped only when `hcp:cluster:alertable` positively says `0`, never because that metric is missing.
+* **Lifecycle** is handled by the prober: creating and deleting clusters write no `api_up` sample, so nothing can alert on them. Silenced and limited-support clusters are handled in the alert, through the `hcp:cluster:suppressed` rule.
+* **Eligible probes.** `ELIGIBLE` is the per-(cluster, path) `api_up` series for clusters that should page. It fails open: a cluster is dropped only when `hcp:cluster:suppressed` has a series for it, never because that metric is missing.
   ```promql
   ELIGIBLE =
     label_replace(min by (cluster_id, path) (UP), "_id", "$1", "cluster_id", "(.*)")
-      unless on(_id) (hcp:cluster:alertable == 0)
+      unless on(_id) (hcp:cluster:suppressed > 0)
   ```
-  `hcp:cluster:alertable` carries an explicit `0` for silenced and limited-support clusters (tested), so `unless … == 0` is equivalent to `and … == 1` while the metric is healthy. The difference is during an outage of that telemetry: with `and … == 1`, every `api_up == 0` would lose its join and a real outage would page nobody. With `unless … == 0`, clusters page as normal, and silenced clusters page too, which is the safer error.
+  `hcp:cluster:suppressed` has a series only for a suppressed cluster. During an outage of that telemetry, an `and on(_id)` join would drop every `api_up == 0` and a real outage would page nobody. With `unless`, clusters page as normal, and silenced clusters page too, which is the safer error. The `> 0` drops the rule's `or vector(0)` fallback point, which has no `_id`.
 * **Per-cluster API down (page):** one alert per (`_id`, `path`), suppressed for silenced and limited-support clusters, and while the MC-wide condition holds:
   ```promql
   (ELIGIBLE == 0)
@@ -210,10 +210,11 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
   ```
   The condition duration is 60s, effectively two consecutive failed probes. A missing load balancer is an `api_up == 0` and pages through the same alert.
 * **MC-wide probe failure (page, once):** `sum(ELIGIBLE == bool 0) / count(ELIGIBLE) > 0.5 and count(ELIGIBLE) >= 3`. This points at the prober, the egress path or the MC rather than individual clusters. Per-cluster pages are inhibited while it holds, so the diagnose agent and on-call get one alert, not up to 100 per path. The page and its inhibition use the same eligible set, so silenced clusters can't trigger it or dilute it. It counts (cluster, path) pairs, so a PublicAndPrivate cluster counts twice, and at least 3 monitored paths are needed.
-* **Eligibility telemetry missing (ticket/warning):** a probed cluster with no `hcp:cluster:alertable` series, meaning the join data is stale or the recording rule stopped:
+* **Eligibility telemetry missing (ticket/warning):** a probed cluster that the HyperShift operator does not report (no `hcp:cluster:inventory` series), meaning the join data is stale or the recording rule stopped:
   ```promql
   label_replace(max by (cluster_id) (present_over_time(UP[10m])), "_id", "$1", "cluster_id", "(.*)")
-    unless on(_id) hcp:cluster:alertable
+    unless on(_id) (hcp:cluster:inventory > 0)
+    unless on(_id) (hcp:cluster:suppressed > 0)
   ```
   While this fires, API-down alerts still page (fail open), so this is a ticket, not a page.
 * **Prober unhealthy (page):** the synthetic monitor's own `uptime_check/check_passed` is failing. That covers failed discovery, a failed HostedCluster list and a failed metric write.
@@ -262,8 +263,8 @@ All policies are PromQL (`conditionPrometheusQueryLanguage`), one set per MC pro
     * **Deleting:** the same cluster was skipped from the moment its deletion started, wrote no down samples, and raised no alerts during teardown.
     * **Missing load balancer:** deleting a PublicAndPrivate cluster's `router` Service reported `NO_PUBLIC_LB` within about a minute and alerted `{cluster, public}` after about 4 minutes. The private path stayed up.
     * **Missing at first probe:** unit tests cover an eligible PublicAndPrivate cluster whose public forwarding rule is absent from its very first probe: it reports `NO_PUBLIC_LB` and `api_up = 0` with no earlier sample. They also cover a failed later page of either list.
-    * **Fail-open eligibility:** clusters with no `hcp:cluster:alertable` series still alerted, about 4.5 minutes after their first down sample.
-    * **Silenced cluster:** with `hypershift.openshift.io/silence-cluster-alerts` set, `hcp:cluster:alertable` became 0 within about 70 seconds, `api_up` stayed 0 for 8 minutes, the condition above returned nothing, and no alert fired.
+    * **Fail-open eligibility:** clusters with no gate series still alerted, about 4.5 minutes after their first down sample. (Measured against the earlier `hcp:cluster:alertable` rule; the `unless` structure is unchanged.)
+    * **Silenced cluster:** with `hypershift.openshift.io/silence-cluster-alerts` set, the earlier `hcp:cluster:alertable` rule became 0 within about 70 seconds, `api_up` stayed 0 for 8 minutes, the condition above returned nothing, and no alert fired. The replacement `hcp:cluster:suppressed{reason="silenced"}` appeared in about 60 seconds on a dev management cluster (GCP-1585).
     * **HostedCluster list fails:** with the prober's RBAC removed, both probers logged the failed list, kept probing and writing `api_up`, and the synthetic monitor's `check_passed` turned false within 1–2 minutes.
     * **Identity:** an access token with only the `cloud-platform` scope reached GKE RBAC as the service account's numeric ID and was denied. The function also needs the `userinfo.email` scope for an email-based RBAC binding.
   * **Certificates:** SNI through the private ILB returns the cluster's trusted certificate and verifies. A wrong cluster returns the internal `kubernetes` certificate, so hostname verification catches mis-routed targets. A local test confirmed an expired certificate reports `CERT_HAS_EXPIRED` with negative expiry, and a byte-trickling server times out at the hard deadline.
@@ -367,7 +368,7 @@ Estimates for **1,000 hosted clusters** (10 MCs × 100), half of them PublicAndP
   * `NO_PRIVATE_LB` / `NO_PUBLIC_LB`: GKE has no forwarding rule for the cluster's `private-router` / `router` Service. Check the Service's events and status.
   * MC-wide alert: prober, egress subnet or MC.
   * Prober-health alert with `HOSTEDCLUSTER_LIST_FAILED` in the logs: the prober's Kubernetes access (RBAC binding, IAM role, DNS endpoint).
-* **Planned maintenance:** silence clusters through the existing `hypershift_cluster_silence_alerts` / `hcp:cluster:alertable` mechanism.
+* **Planned maintenance:** silence clusters through the existing `hypershift_cluster_silence_alerts` / `hcp:cluster:suppressed` mechanism.
 
 ## Resolved
 

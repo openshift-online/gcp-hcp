@@ -79,7 +79,7 @@ Spike validation confirmed:
 - **WARNING/ERROR mutual exclusion is a workaround**: To prevent duplicate notifications, the WARNING query must include an upper bound (e.g., `> 30 AND <= 85`). When the metric crosses into ERROR range, the WARNING auto-resolves because the condition is no longer met — this is a side effect of the query bounds, not a native suppression mechanism. Unlike Alertmanager's `inhibit_rules`, there is no explicit relationship between the two policies
 - **PagerDuty resolution is one-way only**: Resolving an incident in PagerDuty does not resolve the corresponding Cloud Monitoring incident. If the alert condition is still true, Cloud Monitoring reopens the PagerDuty incident. The "PagerDuty Sync" console option does not provide bidirectional resolution despite the name
 - **PagerDuty incident title is not customizable from GCP**: The PagerDuty incident title is auto-generated from Cloud Monitoring internal fields (condition name, duration, policy name, incident link). The `documentation.subject` field appears in the payload `details` but does not control the PagerDuty title. Workarounds: (A) PagerDuty Event Orchestration rules to rewrite the summary (recommended), or (B) custom Pub/Sub pipeline to send fully custom PagerDuty events
-- **No label-based alert suppression across policies**: Cloud Monitoring snoozes support label filters, but only when targeting a single alert policy (max 16 policies per snooze, label filters restricted to exactly 1). There is no native way to suppress all alert policies for a specific cluster or namespace for a time window. See the [Recording Rule for Cluster Alertability](#recording-rule-for-cluster-alertability) design pattern for the mitigation.
+- **No label-based alert suppression across policies**: Cloud Monitoring snoozes support label filters, but only when targeting a single alert policy (max 16 policies per snooze, label filters restricted to exactly 1). There is no native way to suppress all alert policies for a specific cluster or namespace for a time window. See the [Recording Rule for Cluster Suppression](#recording-rule-for-cluster-suppression) design pattern for the mitigation.
 - **Template variable resolution in PromQL alerts**: For PromQL-based alert conditions, `metric.type` and `metric.displayName` resolve to `"__missing__"` in the notification payload. Only `metric.labels.*` and `resource.labels.*` contain useful values
 
 ## Cross-Cutting Concerns
@@ -94,7 +94,7 @@ Spike validation confirmed:
 
 * **Alert storms and notification rate limits**: Cloud Monitoring creates one incident per matching time series, not one per policy. During a widespread failure, each affected HCP generates a separate incident and notification per alert policy. PagerDuty content-based grouping is configured and will collapse related alerts into a single PagerDuty incident.
 
-* **Alert suppression via recording rules**: All alert policies join against a single `hcp:cluster:alertable` recording rule that evaluates cluster-level exclusion signals (e.g., `hypershift_cluster_limited_support_enabled != 1`). This centralizes suppression in one place: updating the recording rule expression suppresses alerts across all policies, without touching any alert policy definitions. Future exclusion signals (maintenance mode, cluster decommissioning) are added to the same recording rule. See the [Recording Rule for Cluster Alertability](#recording-rule-for-cluster-alertability) design pattern.
+* **Alert suppression via recording rules**: Every alert policy about one hosted cluster joins a single fail-open `hcp:cluster:suppressed` recording rule with `unless on(_id) (hcp:cluster:suppressed > 0)`, so suppression is defined in one place and a failed operator scrape cannot mute real alerts. The one exception is a lifecycle timeout alert (a stuck install or delete), which uses a reason-filtered join so its own lifecycle reason does not hide it. See [hosted-cluster-alert-suppression.md](hosted-cluster-alert-suppression.md).
 
 ### Security
 
@@ -171,30 +171,9 @@ Each alert policy attaches multiple notification channels. When a condition fire
 
 ## Alert Policy Design Patterns
 
-### Recording Rule for Cluster Alertability
+### Recording Rule for Cluster Suppression
 
-A single Prometheus recording rule pre-calculates which clusters are eligible for alerting. All alert policies join against this recording rule to exclude clusters that should not trigger alerts (e.g., clusters in limited support).
-
-```yaml
-groups:
-  - name: hcp-cluster-alertability
-    rules:
-      - record: hcp:cluster:alertable
-        expr: hypershift_cluster_limited_support_enabled != 1
-```
-
-Alert policies include `AND on(_id) hcp:cluster:alertable` in their PromQL condition:
-
-```promql
-kube_deployment_status_replicas_available{deployment="kube-apiserver"}
-  AND on(_id) hcp:cluster:alertable < 1
-```
-
-**Why this pattern is required**: Cloud Monitoring has no native mechanism to suppress alerts across all policies for a specific cluster or namespace. Snoozes support label filters but only when targeting a single policy, making them impractical at scale. By joining against a single recording rule, one exclusion condition automatically suppresses alerts across every policy — no per-policy changes needed.
-
-**Adding new exclusion conditions**: Future exclusion signals (e.g., maintenance mode, cluster decommissioning) are added to the recording rule expression. All downstream alert policies inherit the filter automatically via the join.
-
-The recording rule is evaluated locally by the self-managed Prometheus instance and the result is exported to GMP. Cloud Monitoring alert policies then join their metric queries against `hcp:cluster:alertable`.
+Alert policies drop clusters that must not page (limited support, silenced, installing, deleting) by joining one recording rule, `hcp:cluster:suppressed`, with `unless on(_id) (hcp:cluster:suppressed > 0)`. Cloud Monitoring has no native way to suppress all policies for one cluster: a snooze with a label filter must name exactly one policy. Lifecycle timeout alerts are the exception: they use a reason-filtered join so the lifecycle reason they watch does not hide them. The rule, the exception, its alternatives and the lifecycle choices are recorded in [hosted-cluster-alert-suppression.md](hosted-cluster-alert-suppression.md).
 
 ### Mutually Exclusive WARNING/ERROR Thresholds
 
@@ -359,8 +338,8 @@ The `cnrm.cloud.google.com/project-id` annotation on each resource controls whic
 Implementation stories to be created under [GCP-319](https://redhat.atlassian.net/browse/GCP-319):
 
 1. **Alerting infrastructure Terraform module**: Pub/Sub topic, Eventarc trigger, IAM bindings, API enablement — deployed per project via Terraform during cluster setup
-2. **Recording rule for cluster alertability**: Define `hcp:cluster:alertable` recording rule that evaluates `hypershift_cluster_limited_support_enabled != 1`. All alert policies must join against this recording rule.
-3. **Config Connector alert policy manifests**: KCC manifests for WARNING + ERROR policy pairs with PromQL conditions joined against `hcp:cluster:alertable`, documentation templates, and notification channel references — deployed via ArgoCD
+2. **Recording rule for cluster suppression**: Define the `hcp:cluster:suppressed` recording rule (see [hosted-cluster-alert-suppression.md](hosted-cluster-alert-suppression.md)). All per-cluster alert policies must join against it with `unless on(_id) (hcp:cluster:suppressed > 0)`. Lifecycle timeout alerts must use the reason-filtered joins in that record instead, because their own lifecycle reason would otherwise hide them.
+3. **Config Connector alert policy manifests**: KCC manifests for WARNING + ERROR policy pairs with PromQL conditions joined against `hcp:cluster:suppressed`, documentation templates, and notification channel references — deployed via ArgoCD
 4. **Config Connector notification channel manifests**: KCC manifests for PagerDuty and Pub/Sub notification channels with Secret Manager integration for PagerDuty keys — deployed via ArgoCD
 5. **Initial alert policy deployment**: Deploy kube-apiserver and etcd alert policies to integration environment with production-tuned duration (1800s)
 6. **PagerDuty title customization**: Implement PagerDuty Event Orchestration rules (or custom Pub/Sub pipeline) to rewrite verbose auto-generated incident titles
