@@ -368,7 +368,7 @@ Estimates for **1,000 hosted clusters** (10 MCs × 100), half of them PublicAndP
   * `NO_PRIVATE_LB` / `NO_PUBLIC_LB`: GKE has no forwarding rule for the cluster's `private-router` / `router` Service. Check the Service's events and status.
   * MC-wide alert: prober, egress subnet or MC.
   * Prober-health alert with `HOSTEDCLUSTER_LIST_FAILED` in the logs: the prober's Kubernetes access (RBAC binding, IAM role, DNS endpoint).
-* **Planned maintenance:** silence clusters through the existing `hypershift_cluster_silence_alerts` / `hcp:cluster:suppressed` mechanism.
+* **Planned maintenance:** setting `hypershift.openshift.io/silence-cluster-alerts` on a HostedCluster silences it, because `hcp:cluster:suppressed` turns the label into suppression. No approved on-call procedure for setting the label exists yet. See [hosted-cluster-alert-suppression](hosted-cluster-alert-suppression.md), "Manual controls: suppression labels and snoozes (not wired up)".
 
 ## Resolved
 
