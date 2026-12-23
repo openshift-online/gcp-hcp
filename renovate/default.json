@@ -52,11 +52,6 @@
     {
       "matchUpdateTypes": ["major"],
       "dependencyDashboardApproval": true
-    },
-    {
-      "matchDatasources": ["docker"],
-      "matchPackageNames": ["registry.access.redhat.com/ubi9/go-toolset"],
-      "allowedVersions": "/^1\\./"
     }
   ]
 }
