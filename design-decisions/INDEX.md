@@ -62,6 +62,7 @@ Decision records organized by topic. Use [TEMPLATE.md](TEMPLATE.md) when adding 
 | [integrated-alerting-framework](observability/integrated-alerting-framework.md) | Cloud Monitoring routing to PagerDuty and Cloud Run diagnosis agent |
 | [data-lake-for-diagnostics-and-compliance](observability/data-lake-for-diagnostics-and-compliance.md) | Two-tier data lake: BigQuery for real-time data, Log Analytics for compliance |
 | [hosted-cluster-api-synthetic-monitoring](observability/hosted-cluster-api-synthetic-monitoring.md) | Batched Cloud Monitoring synthetic monitors probe every hosted cluster's /livez via its private load balancer (and public endpoint), per-cluster api_up alerts |
+| [hosted-cluster-alert-suppression](observability/hosted-cluster-alert-suppression.md) | Suppress alerts for installing, deleting, silenced and limited-support hosted clusters with one fail-open `hcp:cluster:suppressed` list, plus install and delete timeout alerts |
 
 ## Automation & CI/CD
 
