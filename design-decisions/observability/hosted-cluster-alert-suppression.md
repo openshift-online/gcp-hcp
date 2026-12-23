@@ -8,7 +8,7 @@
 
 ## Decision
 
-Hosted cluster alerts are temporarily suppressed during transitional states to reduce false positives and on-call noise. Each transitional state has a dedicated timeout alert that its own transitional state does not suppress, ensuring that clusters stuck in a transitional state still trigger alerts. A cluster an engineer has silenced or put in limited support stays muted, timeout alerts included.
+Hosted cluster alerts are temporarily suppressed during transitional states to reduce false positives and on-call noise. Each transitional state has a dedicated timeout alert that its own transitional state does not suppress, ensuring that clusters stuck in a transitional state still trigger alerts, as long as the HyperShift metrics that feed those alerts are being collected (see Residual risks). A cluster an engineer has silenced or put in limited support stays muted, timeout alerts included.
 
 * **Which clusters.** A cluster is suppressed while it is installing or deleting. It is also suppressed while an engineer has marked it silenced or in limited support (the Suppression labels in Terms).
 * **How.** One shared list of suppressed clusters, the recording rule `hcp:cluster:suppressed`, holds every suppressed cluster. Each per-cluster alert adds `unless on(_id) (hcp:cluster:suppressed > 0)` to its query, which drops every series whose cluster `_id` is on the list.
@@ -42,7 +42,7 @@ Hosted cluster alerts are temporarily suppressed during transitional states to r
 ## Decision Rationale
 
 * **Justification**:
-  * `unless on(_id) (hcp:cluster:suppressed > 0)` drops a cluster only when a suppression series exists for it. No series means the cluster pages, so a failed scrape or export cannot mute real alerts.
+  * `unless on(_id) (hcp:cluster:suppressed > 0)` drops a cluster only when a suppression series exists for it. No series means the cluster pages, so a failed scrape or export cannot mute real alerts through suppression. The same failure can still stop a lifecycle timeout alert from firing, because that alert reads a metric from the same collector (see Constraints and Residual risks).
   * Each reason is an independent `or` branch. A cluster suppressed for two reasons has two series and the join does not change. A new reason is a new branch and needs no change to any alert query. Multiplying per-reason 0/1 gates cannot do this, because installing and deleting exist only while the state holds, and a missing factor would drop the cluster.
   * The `> 0` is required. The rule ends in `or vector(0)` so the metric always has a data point (see Constraints). That fallback has no `_id` and value `0`; `> 0` drops it so it cannot suppress an alert series that also lacks `_id`.
   * `make test-alert-contract` fails any rendered policy without the join unless it is listed in `SUPPRESSION_EXEMPT` with a reason. Valid reasons: the alert is not about one hosted cluster, it watches the suppression data itself, or it must fire in one suppressed state (a reason-filtered join).
@@ -78,6 +78,7 @@ If an alert pages during a normal lifecycle state, treat it as a bug in that ale
 ### Residual risks
 
 * **The skip-deletion annotation.** HyperShift removes the HostedCluster finalizer only after the control-plane namespace is gone, unless `hypershift.openshift.io/skip-delete-hosted-controlplane-namespace` is `"true"`. The `deleting` series therefore outlives every control-plane pod. Nothing on GCP sets the key (searched 2026-12-22: HyperShift upstream and the deployed pin, gecko, gcp-hcp-ctl, gcp-hcp, gcp-hcp-infra, kube-applier-gcp; the one `openshift/release` hit is an MCE test script). Someone with cluster-admin could set it by hand; the namespace is then retained and nothing is shutting down. No second signal is needed.
+* **Loss of the HyperShift metrics blinds the timeout alerts.** The suppression series and the lifecycle metrics the timeout alerts read all come from the HyperShift operator collector. If its scrape fails, the join stops suppressing (fail-open) but the install and delete timeout alerts have no input series and cannot fire. As of 2026-12-23 no alert watches that scrape: the operator's job is not in `collectionLoss.expectedJobs` (`helm/charts/alerting-policies/values.yaml`), so `ScrapeTargetDown` and `ScrapeTargetVanished` do not cover it. Closing that gap is separate work from this decision.
 * **Silence on presence.** `hypershift.openshift.io/silence-cluster-alerts` takes effect on any value. Runbooks must say so.
 * **Who sets the suppression labels, and when, is not decided.** Installing and deleting need no label; HyperShift derives them. The two labels are for planned maintenance (`silence-cluster-alerts`) and limited support (`limited-support`).
   * Today only an identity with `roles/container.admin` (cluster-admin, per `docs/K8S_IAM.md`) can set them. No Cloud Workflow labels, annotates or patches a HostedCluster, so under zero operator access on-call has no sanctioned way to do it.
@@ -117,7 +118,7 @@ Updated as the work lands. Last updated 2026-12-23.
 ### Positive
 
 * Routine installs, deletes, silences and limited-support clusters do not page, with one rule to maintain.
-* A failed HyperShift scrape cannot mute real alerts (fail-open).
+* A failed HyperShift scrape cannot mute real alerts through suppression (fail-open). It can still stop lifecycle timeout alerts from firing, because they read the same metrics.
 * A new suppression reason is one new `or` branch. A new alert gets the join from `make test-alert-contract` failing without it.
 * A cluster stuck installing or deleting still pages through its P2 timeout alert, unless an engineer has also silenced it or put it in limited support.
 
@@ -133,7 +134,7 @@ Updated as the work lands. Last updated 2026-12-23.
 
 ### Reliability:
 
-* **Resiliency**: fail-open by construction. A cluster with no series on the list pages; missing data never suppresses an alert.
+* **Resiliency**: fail-open by construction. A cluster with no series on the list pages; missing data never suppresses an alert. Missing data can still stop an alert from firing, including a lifecycle timeout alert.
 * **Observability**: an alert that needs to know a cluster exists, whatever its state, joins `hcp:cluster:inventory` (every cluster the operator reports). The suppression rule lists only suppressed clusters and cannot serve as an inventory.
 
 ### Security:
