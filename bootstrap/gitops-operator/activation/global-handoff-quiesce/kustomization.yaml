@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Stage 2G (GCP-1289): global retains everything legacy bootstrap/ owns, hands
+# off the two Config Sync seeds, stops all legacy Argo CD workloads and the
+# operator manager, and installs overlays/global (zero promoter.argoproj.io
+# objects, so the standalone Promoter stays untouched).
+resources:
+  - ../../../../bootstrap/external-secrets
+  - ../../../../bootstrap/argocd
+  - ../../overlays/global
+
+components:
+  - ../interim-parity-controller
+  - ../../../components/argocd-config-handoff
+  - ../handoff-quiesce

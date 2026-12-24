@@ -6,8 +6,7 @@ kind: Kustomization
 # Promoter owner retains its newer schema, CRs, namespace, credentials, and gates.
 # Operator-managed Promoter and Source Hydrator stay explicitly disabled in base.
 #
-# Not directly deployable on its own: an activation overlay must supply
-# SecretStore/gitops-registry-bootstrap-gcpsm and the target's reviewed
-# controller RBAC (GCP-1285 / GCP-1433).
+# Activation: `activation/global` composes this overlay with the interim-parity
+# controller binding; no private project IDs or SecretStore.
 resources:
   - ../../base
