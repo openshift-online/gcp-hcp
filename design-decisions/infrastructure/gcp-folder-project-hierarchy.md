@@ -73,6 +73,7 @@ Implement an environment-first GCP folder hierarchy as illustrated here: [Miro b
 
 - Labels: environment/region/cluster-type
 - Billing reports by folder hierarchy
+- Proposed corporate accounting Tags and inheritance: [GCP resource tagging](gcp-hcp-project-tagging.md)
 
 ### Operability
 
