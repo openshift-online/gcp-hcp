@@ -1,0 +1,8 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# Shared activation component: bind the operator-managed Argo CD application
+# controller to the interim-parity wildcard role through Private Preview
+# (GCP-1429). No per-target finite controller policies.
+resources:
+  - rbac.yaml

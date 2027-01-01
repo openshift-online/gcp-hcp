@@ -10,9 +10,7 @@ kind: Kustomization
 # Nothing may depend on this CRD here: Config Sync skips dependents of a
 # mutation:ignore target on subsequent syncs.
 #
-# Not directly deployable on its own: an activation overlay must supply
-# SecretStore/gitops-registry-bootstrap-gcpsm and the target's reviewed
-# controller RBAC (GCP-1285 / GCP-1433).
+# No activation overlay composes this directory; global-fresh stays undeployed.
 resources:
   - ../../base
 

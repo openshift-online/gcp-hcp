@@ -51,3 +51,10 @@ allowedImages:
   - registry.redhat.io/openshift-gitops-1/must-gather-rhel9@sha256:94438482f584c5b1c6acbdb37783352021fb89d747e238d0ee20d929c79080bb
   - registry.redhat.io/openshift4/ose-haproxy-router-rhel9@sha256:c1a1301fa4175237d863c9e97057c786acb1453e487c2afa189345e76832cde8
   - registry.redhat.io/rhel9/redis-7@sha256:8e0c52a2f304473c1f62d1112e116e0e8d541ed9cbeea86f6ece3318146be105
+
+# Digest-preserving mirror used by base/operator.yaml (GCP-1289). Each
+# allowedImages ref is copied to <prefix><path-after-registry.redhat.io/> with
+# `update.sh --mirror` (skopeo copy --all --preserve-digests); digests are
+# identical to the upstream refs above, which remain the provenance source.
+mirror:
+  prefix: "us-docker.pkg.dev/gcp-hcp-commons/gcp-hcp-images/"
