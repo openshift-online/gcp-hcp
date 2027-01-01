@@ -18,8 +18,15 @@ resources:
 # Pin Dex to v2.45.1 — ArgoCD v3.4.3 ships v2.45.0 which broke the authproxy
 # connector (dexidp/dex#4589, fixed in v2.45.1). Remove once ArgoCD ships ≥v2.45.1.
 images:
+  - name: quay.io/argoproj/argocd
+    newTag: v3.4.3
+    digest: sha256:b6d161b4984c4bffb8c02250252fdd17f23fa4e2aa25fada0e606e1fa08d2348
   - name: ghcr.io/dexidp/dex
     newTag: v2.45.1
+    digest: sha256:8499afd690c437f52301efd2b05b2455da5bd2dfc20332cd697dc9937f808462
+  - name: public.ecr.aws/docker/library/redis
+    newTag: 8.2.3-alpine
+    digest: sha256:08ad0b1d280850169a790dba1393ff7a90aef951fc19632cf4d3ce4f78e679ba
 
 # Add mutation: ignore annotation to configmaps that will be managed by argocd-config
 # ConfigSync creates them initially, but allows ArgoCD to freely update them
